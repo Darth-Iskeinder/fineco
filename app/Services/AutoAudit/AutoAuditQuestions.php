@@ -158,7 +158,7 @@ class AutoAuditQuestions
      * Филиалы из сметы, которых нет среди документов строки: строка-пустышка на каждый,
      * без файла и без кнопки, с объяснением, почему документа нет.
      */
-    private static function absentBranches(AutoAuditResult $result, Collection $sources, array $estimate): array
+    private static function absentBranches(AutoAuditResult $result, Collection $sources, array $estimate, array $labels = []): array
     {
         $items = ($estimate['items'] ?? collect())->get($result->client_id);
 
@@ -185,10 +185,28 @@ class AutoAuditQuestions
         $known = $sources->pluck('branch_id')->filter()->map(fn ($id) => (int) $id)->all();
         $rows  = [];
 
+        // Филиал узнаём и по подписи: смету перестраивают, старую строку закрывают и
+        // заводят новую с тем же филиалом. Новая строка это не второй филиал, и строкой
+        // «задачи не было» рядом с файлом старой она только путает (Совентус, 24.11.2026).
+        $label = fn ($id) => mb_strtolower(trim((string) ($labels[(int) $id] ?? ''))) ?: 'основной';
+        $seen  = [];
+
+        foreach ($sources as $source) {
+            if (!empty($source['branch_id']) && !empty($source['side'])) {
+                $seen[$source['side']][$label($source['branch_id'])] = true;
+            }
+        }
+
         foreach ($items as $item) {
             if (!in_array($item->side, $sides, true) || in_array((int) $item->id, $known, true)) {
                 continue;
             }
+
+            if (isset($seen[$item->side][$label($item->id)])) {
+                continue;
+            }
+
+            $seen[$item->side][$label($item->id)] = true;
 
             // Филиал закрыли в смете раньше периода: его не ждём.
             if ($item->tasksEndAt() && $item->tasksEndAt()->lt($first)) {
@@ -364,8 +382,9 @@ class AutoAuditQuestions
         $result  = $question['result'];
         $sources = collect($result->sources ?? [])->values();
         $links ??= SourceDocumentLinks::for([$result]);
-        $sources = $sources->merge(self::absentBranches($result, $sources, $question['estimate'] ?? []))->values();
-        $branches = self::sourceBranches($sources, ($question['branches'] ?? self::branchLabels([$result])) + self::estimateLabels($question['estimate'] ?? []));
+        $labels  = ($question['branches'] ?? self::branchLabels([$result])) + self::estimateLabels($question['estimate'] ?? []);
+        $sources = $sources->merge(self::absentBranches($result, $sources, $question['estimate'] ?? [], $labels))->values();
+        $branches = self::sourceBranches($sources, $labels);
         $fixable  = ($question['fixable'] ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->all();
 
         $rejection = self::rejection($finding);

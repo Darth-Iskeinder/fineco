@@ -3433,6 +3433,30 @@ class AutoAuditRunTest extends TestCase
         $this->assertSame('Задачи за этот период нет', $sources->firstWhere('branch', 'г. Нарын')['note']);
     }
 
+    /**
+     * Смету перестроили: старую строку закрыли и завели новую того же филиала. Новая строка
+     * не второй филиал: рядом с файлом старой её не показываем (Совентус, 24.11.2026).
+     */
+    public function test_rebuilt_estimate_line_of_the_same_branch_is_not_shown_twice(): void
+    {
+        $this->tenant->setAutoAuditFindingsEnabled(true);
+        $doer   = $this->accountant();
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 100.00, '3410' => 4.00]);
+        $old = $this->item($client, $this->taxService);
+        $this->attachReport($client, 'отчёт-главный.pdf', base: 60.00, tax: 4.00, item: $old);
+        $old->update(['tasks_end_at' => '2026-11-30']);
+        $this->item($client, $this->taxService)->update(['tasks_start_from' => '2026-12-01']);
+        $this->item($client, $this->taxService, 'г. Нарын')->update(['tasks_start_from' => '2026-12-01']);
+        $this->ownedBy('отчёт-главный.pdf', $doer);
+
+        $this->runAudit();
+        $sources = collect(app(AutoAuditQuestions::class)->toFront(app(AutoAuditQuestions::class)->forEmployee($doer)->sole())['sources']);
+
+        $this->assertSame(['основной', 'г. Нарын'], $sources->pluck('branch')->filter()->values()->all());
+        $this->assertSame('Задачи не было: филиал добавили в смету позже', $sources->firstWhere('branch', 'г. Нарын')['note']);
+    }
+
     /** «Нет документа» у одного филиала: рядом виден сдавший, у пустого кнопка «Приложить». */
     public function test_missing_branch_document_question_shows_both_branches(): void
     {
