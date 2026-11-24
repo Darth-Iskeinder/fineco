@@ -8,9 +8,11 @@ use App\Models\AutoAuditResult;
 use App\Models\BuhTaskLog;
 use App\Models\Client;
 use App\Models\Employee;
+use App\Models\EstimateItem;
 use App\Models\Tenant;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
 
@@ -79,6 +81,9 @@ class AutoAuditQuestions
             ->get(['id', 'name', 'responsible_employee_id'])
             ->keyBy('id');
 
+        $branches = self::branchLabels($results);
+        $estimate = $this->branchEstimate($findings->pluck('client_id')->unique()->all());
+
         return $findings
             ->filter(fn (AutoAuditFinding $f) => $results->has($f->key))
             ->map(fn (AutoAuditFinding $f) => [
@@ -86,8 +91,162 @@ class AutoAuditQuestions
                 'result'  => $results[$f->key],
                 'logs'    => collect(self::logIds($results[$f->key]))->map(fn (int $id) => $logs->get($id))->filter()->values(),
                 'client'  => $clients->get($f->client_id),
+                'branches' => $branches,
+                'estimate' => $estimate,
             ])
             ->values();
+    }
+
+    /**
+     * Подписи филиалов из сметы: номер строки сметы → branch_label. Один запрос на все строки.
+     *
+     * @param iterable<AutoAuditResult> $results
+     * @return array<int, ?string>
+     */
+    public static function branchLabels(iterable $results): array
+    {
+        $ids = collect($results)
+            ->flatMap(fn (AutoAuditResult $r) => array_column($r->sources ?? [], 'branch_id'))
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        return $ids->isEmpty() ? [] : EstimateItem::whereIn('id', $ids)->pluck('branch_label', 'id')->all();
+    }
+
+    /**
+     * Строки сметы отчётов (ЕН, форма 161) у клиентов с вопросами и их задачи. По ним окно
+     * вопроса показывает филиалы, от которых в сверке документа нет: задачи не было или она
+     * ещё в работе. Два запроса на всю страницу.
+     *
+     * @return array{items: Collection, logs: Collection}
+     */
+    private function branchEstimate(array $clientIds): array
+    {
+        $refs = [];
+
+        foreach (AutoAuditSources::SIDES as $side => $meta) {
+            if ($side !== 'osv') {
+                $refs[$meta['ref']] = $side;
+            }
+        }
+
+        $items = EstimateItem::query()
+            ->whereHas('estimate', fn ($q) => $q->whereIn('client_id', $clientIds))
+            ->whereHas('service', fn ($q) => $q->whereIn('reference_id', array_keys($refs)))
+            ->with(['estimate:id,client_id', 'service:id,reference_id'])
+            ->orderBy('id')
+            ->get()
+            ->each(fn (EstimateItem $item) => $item->setAttribute('side', $refs[(int) $item->service->reference_id] ?? null));
+
+        // Филиалы нужны только там, где строк у стороны больше одной.
+        $items = $items
+            ->groupBy(fn (EstimateItem $item) => $item->estimate->client_id . ':' . $item->side)
+            ->filter(fn (Collection $group) => $group->count() > 1)
+            ->flatten(1);
+
+        $logs = $items->isEmpty() ? collect() : BuhTaskLog::whereIn('estimate_item_id', $items->pluck('id'))
+            ->with(['employee' => fn ($q) => $q->withTrashed()->select('id', 'full_name')])
+            ->get(['id', 'estimate_item_id', 'employee_id', 'year', 'month', 'status', 'force_closed', 'force_close_reason'])
+            ->groupBy('estimate_item_id');
+
+        return ['items' => $items->groupBy(fn (EstimateItem $item) => $item->estimate->client_id), 'logs' => $logs];
+    }
+
+    /**
+     * Филиалы из сметы, которых нет среди документов строки: строка-пустышка на каждый,
+     * без файла и без кнопки, с объяснением, почему документа нет.
+     */
+    private static function absentBranches(AutoAuditResult $result, Collection $sources, array $estimate): array
+    {
+        $items = ($estimate['items'] ?? collect())->get($result->client_id);
+
+        if (!$items || !$result->period_from || !$result->period_to) {
+            return [];
+        }
+
+        $sides = collect($result->ruleNumbers())
+            ->map(fn (int $n) => AutoAuditRunner::RULES[$n]['document'] ?? null)
+            ->filter()
+            ->unique()
+            ->all();
+
+        // Задачи за период идут следом за ним: за октябрь отчитываются в ноябре.
+        $periodMonths = (int) round($result->period_from->toImmutable()->startOfMonth()->diffInMonths($result->period_to->toImmutable()->startOfMonth())) + 1;
+        $window       = [];
+
+        for ($i = 1; $i <= $periodMonths; $i++) {
+            $window[] = $result->period_to->toImmutable()->startOfMonth()->addMonths($i)->format('Y-m');
+        }
+
+        $first = CarbonImmutable::createFromFormat('Y-m-d', $window[0] . '-01')->startOfDay();
+        $last  = CarbonImmutable::createFromFormat('Y-m-d', end($window) . '-01')->endOfMonth();
+        $known = $sources->pluck('branch_id')->filter()->map(fn ($id) => (int) $id)->all();
+        $rows  = [];
+
+        foreach ($items as $item) {
+            if (!in_array($item->side, $sides, true) || in_array((int) $item->id, $known, true)) {
+                continue;
+            }
+
+            // Филиал закрыли в смете раньше периода: его не ждём.
+            if ($item->tasksEndAt() && $item->tasksEndAt()->lt($first)) {
+                continue;
+            }
+
+            $logs = ($estimate['logs']->get($item->id) ?? collect())
+                ->filter(fn (BuhTaskLog $log) => in_array(sprintf('%04d-%02d', $log->year, $log->month), $window, true));
+            $log = $logs->sortByDesc('id')->first();
+
+            $note = match (true) {
+                !$log && $item->tasksStartFrom()?->gt($last) => 'Задачи не было: филиал добавили в смету позже',
+                !$log                                         => 'Задачи за этот период нет',
+                (bool) $log->force_closed                     => 'Задача закрыта без отчёта' . (($r = BuhTaskLog::FORCE_REASONS[$log->force_close_reason][1] ?? null) ? ": «{$r}»" : ''),
+                !in_array($log->status, AutoAuditSources::DONE_STATUSES, true) => 'Задача ещё в работе',
+                default                                       => 'Файл задачи не подошёл к этому периоду',
+            };
+
+            $rows[] = [
+                'side'        => $item->side,
+                'label'       => AutoAuditSources::SIDES[$item->side]['label'],
+                'log_id'      => null,
+                'branch_id'   => $item->id,
+                'employee'    => AutoAuditSources::shortName($log?->employee?->full_name),
+                'document_id' => null,
+                'name'        => null,
+                'status'      => 'absent',
+                'value'       => null,
+                'note'        => $note,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Филиал каждого источника, если документ этой стороны сдают несколько филиалов.
+     *
+     * Филиалы различаем по строке сметы. Пока строка у стороны одна, подписи не нужны: это
+     * обычный клиент. Строка без подписи у филиального БП это основное подразделение.
+     *
+     * @return array<int, ?string> индекс источника → подпись филиала или null
+     */
+    private static function sourceBranches(Collection $sources, array $labels): array
+    {
+        $branched = $sources
+            ->groupBy(fn (array $s) => $s['side'] ?? $s['label'] ?? '')
+            ->filter(fn (Collection $side) => $side->pluck('branch_id')->filter()->unique()->count() > 1)
+            ->keys()
+            ->all();
+
+        return $sources->map(function (array $s) use ($branched, $labels) {
+            if (!in_array($s['side'] ?? $s['label'] ?? '', $branched, true) || empty($s['branch_id'])) {
+                return null;
+            }
+
+            return trim((string) ($labels[(int) $s['branch_id']] ?? '')) ?: 'основной';
+        })->all();
     }
 
     /**
@@ -203,8 +362,11 @@ class AutoAuditQuestions
         /** @var AutoAuditResult $result */
         $finding = $question['finding'];
         $result  = $question['result'];
-        $sources = collect($result->sources ?? []);
+        $sources = collect($result->sources ?? [])->values();
         $links ??= SourceDocumentLinks::for([$result]);
+        $sources = $sources->merge(self::absentBranches($result, $sources, $question['estimate'] ?? []))->values();
+        $branches = self::sourceBranches($sources, ($question['branches'] ?? self::branchLabels([$result])) + self::estimateLabels($question['estimate'] ?? []));
+        $fixable  = ($question['fixable'] ?? collect())->pluck('id')->map(fn ($id) => (int) $id)->all();
 
         $rejection = self::rejection($finding);
 
@@ -240,8 +402,15 @@ class AutoAuditQuestions
                 'date'   => $rejection->created_at->format('d.m.Y'),
                 'body'   => $rejection->body,
             ] : null,
-            'sources'       => $sources->map(fn (array $s) => [
+            'sources'       => $sources->map(fn (array $s, int $i) => [
                 'label'    => $s['label'] ?? '',
+                'side'     => $s['side'] ?? null,
+                'branch'   => $branches[$i] ?? null,
+                'log_id'   => isset($s['log_id']) ? (int) $s['log_id'] : null,
+                'document_id' => $s['document_id'] ?? null,
+                // Что сотрудник может сделать с этим документом сам: заменить именно его или
+                // приложить файл в задачу, закрытую без файла. Заменённый ждёт прогона.
+                'action'   => $this->sourceAction($s, $fixable, $links),
                 'employee' => $s['employee'] ?? null,
                 'month'    => $s['task_month'] ?? null,
                 'name'     => $s['name'] ?? null,
@@ -251,6 +420,8 @@ class AutoAuditQuestions
                 'value'    => $s['value'] ?? null,
                 'reason'   => $s['reason'] ?? null,
                 'gap'      => !empty($s['gap']),
+                // Филиал из сметы без документа в сверке: почему его нет.
+                'note'     => $s['note'] ?? null,
             ])->values()->all(),
             'fix'           => ($question['fixable'] ?? collect())->map(function (BuhTaskLog $log) use ($sources) {
                 $source = $sources->firstWhere('log_id', $log->id);
@@ -267,6 +438,26 @@ class AutoAuditQuestions
                 ];
             })->values()->all(),
         ];
+    }
+
+    /** Подписи филиалов из сметы, загруженной в branchEstimate. */
+    private static function estimateLabels(array $estimate): array
+    {
+        return ($estimate['items'] ?? collect())->flatten(1)->pluck('branch_label', 'id')->all();
+    }
+
+    /** replace, attach или null: кнопка у строки документа в окне вопроса. */
+    private function sourceAction(array $source, array $fixable, SourceDocumentLinks $links): ?string
+    {
+        if (!in_array((int) ($source['log_id'] ?? 0), $fixable, true) || $links->replaced($source)) {
+            return null;
+        }
+
+        if (!empty($source['document_id'])) {
+            return 'replace';
+        }
+
+        return ($source['status'] ?? null) === AutoAuditRunner::SOURCE_MISSING ? 'attach' : null;
     }
 
     /**

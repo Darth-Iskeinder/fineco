@@ -1019,7 +1019,22 @@ class BuhTasksController extends Controller
             ->where('log_id', $log->id)
             ->pluck('document_id')
             ->filter()
+            ->map(fn ($id) => (int) $id)
             ->all();
+
+        // Окно вопроса шлёт, какой именно файл заменить: у задачи их бывает несколько, и у
+        // филиалов это разные формы. Без него (страница открыта до выкатки) заменяем, как
+        // раньше, все файлы задачи из этой строки.
+        if ($request->filled('document_id')) {
+            $documentId = (int) $request->input('document_id');
+
+            if (!in_array($documentId, $replacedIds, true)) {
+                return $this->staleAuditQuestion();
+            }
+
+            $replacedIds = [$documentId];
+        }
+
         $replaced = $log->documents()->whereIn('id', $replacedIds)->get();
 
         if ($log->documents()->count() - $replaced->count() >= self::MAX_DOCUMENTS) {

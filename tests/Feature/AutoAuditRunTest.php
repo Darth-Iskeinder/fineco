@@ -3349,6 +3349,141 @@ class AutoAuditRunTest extends TestCase
     }
 
     /** Заменил, а прогон показал то же: вопрос возвращается с пометкой. Помогло: закрывается. */
+    /**
+     * Отчёт сдают два филиала: в вопросе у каждой формы свой филиал, а кнопка «Заменить»
+     * меняет только выбранную форму. Раньше одна общая кнопка удаляла все файлы строки, и
+     * замена формы одного филиала уносила форму другого (Совентус, 24.11.2026).
+     */
+    public function test_branch_question_shows_branches_and_replaces_only_the_chosen_file(): void
+    {
+        $this->tenant->setAutoAuditFindingsEnabled(true);
+        $doer   = $this->accountant();
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 150.00, '3410' => 4.00]);
+        $main   = $this->item($client, $this->taxService);
+        $osh    = $this->item($client, $this->taxService, 'Ош');
+        $this->attachReport($client, 'отчёт-главный.pdf', base: 60.00, tax: 2.40, item: $main);
+        $this->attachReport($client, 'отчёт-ош.pdf', base: 40.00, tax: 1.60, item: $osh);
+        $this->ownedBy('осв.xls', $doer);
+        $this->ownedBy('отчёт-ош.pdf', $doer);
+
+        $mismatch = $this->runAudit()->firstWhere('rule', '1');
+        $this->assertSame(AutoAuditResult::MISMATCH, $mismatch->outcome);
+
+        $front   = app(AutoAuditQuestions::class)->toFront(app(AutoAuditQuestions::class)->forEmployee($doer)->sole());
+        $sources = collect($front['sources'])->keyBy('name');
+
+        // ОСВ одна на компанию: филиала у неё нет. Строка сметы без подписи это основной.
+        $this->assertNull($sources['осв.xls']['branch']);
+        $this->assertSame('основной', $sources['отчёт-главный.pdf']['branch']);
+        $this->assertSame('Ош', $sources['отчёт-ош.pdf']['branch']);
+
+        // Заменить можно только своё: форма основного филиала чужая.
+        $this->assertSame('replace', $sources['осв.xls']['action']);
+        $this->assertSame('replace', $sources['отчёт-ош.pdf']['action']);
+        $this->assertNull($sources['отчёт-главный.pdf']['action']);
+
+        $oshDoc  = $this->logOf('отчёт-ош.pdf')->documents()->sole();
+        $mainDoc = $this->logOf('отчёт-главный.pdf')->documents()->sole();
+
+        $this->actingAs($doer, 'employee')
+            ->post(route('buhtasks.audit-questions.fix', AutoAuditFinding::sole()), [
+                'result_id'   => $mismatch->id,
+                'log_id'      => $oshDoc->documentable_id,
+                'document_id' => $oshDoc->id,
+                'file'        => UploadedFile::fake()->create('отчёт-ош-новый.pdf', 5),
+            ], ['Accept' => 'application/json'])
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $this->assertNull(BuhTaskDocument::find($oshDoc->id));
+        $this->assertNotNull(BuhTaskDocument::find($mainDoc->id));
+        $this->assertSame('Заменил «отчёт-ош.pdf» на «отчёт-ош-новый.pdf»', AutoAuditFindingMessage::sole()->body);
+    }
+
+    /**
+     * Филиал есть в смете, а задачи за период у него нет (строку добавили позже). Сверка
+     * его не ждёт, но в окне вопроса он виден, иначе разница выглядит необъяснимой.
+     */
+    public function test_question_shows_estimate_branch_without_a_task(): void
+    {
+        $this->tenant->setAutoAuditFindingsEnabled(true);
+        $doer   = $this->accountant();
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 100.00, '3410' => 4.00]);
+        $this->attachReport($client, 'отчёт-главный.pdf', base: 60.00, tax: 4.00, item: $this->item($client, $this->taxService));
+        $later = $this->item($client, $this->taxService, 'г. Нарын');
+        $later->update(['tasks_start_from' => '2026-11-01']);
+        $this->ownedBy('отчёт-главный.pdf', $doer);
+
+        $this->assertSame(AutoAuditResult::MISMATCH, $this->runAudit()->firstWhere('rule', '1')->outcome);
+
+        $sources = collect(app(AutoAuditQuestions::class)->toFront(app(AutoAuditQuestions::class)->forEmployee($doer)->sole())['sources']);
+
+        $this->assertSame('основной', $sources->firstWhere('name', 'отчёт-главный.pdf')['branch']);
+        $absent = $sources->firstWhere('branch', 'г. Нарын');
+        $this->assertSame('Отчёт по ЕН', $absent['label']);
+        $this->assertSame('Задачи не было: филиал добавили в смету позже', $absent['note']);
+        $this->assertNull($absent['action']);
+        $this->assertNull($absent['url']);
+
+        // Без даты начала строка не «добавлена позже», а просто без задачи за этот период.
+        $later->update(['tasks_start_from' => null]);
+        $sources = collect(app(AutoAuditQuestions::class)->toFront(app(AutoAuditQuestions::class)->forEmployee($doer)->sole())['sources']);
+        $this->assertSame('Задачи за этот период нет', $sources->firstWhere('branch', 'г. Нарын')['note']);
+    }
+
+    /** «Нет документа» у одного филиала: рядом виден сдавший, у пустого кнопка «Приложить». */
+    public function test_missing_branch_document_question_shows_both_branches(): void
+    {
+        $this->tenant->setAutoAuditFindingsEnabled(true);
+        $doer   = $this->accountant();
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 100.00, '3410' => 4.00]);
+        $empty = $this->closeWithoutFile($client, $this->taxService);
+        $empty->update(['employee_id' => $doer->id]);
+        $this->attachReport($client, 'отчёт-ош.pdf', base: 40.00, tax: 1.60, item: $this->item($client, $this->taxService, 'Ош'));
+
+        $this->runAudit();
+        $question = app(AutoAuditQuestions::class)->forEmployee($doer)->sole();
+        $this->assertSame(AutoAuditResult::MISSING_DOCUMENT, $question['result']->outcome);
+
+        $sources = collect(app(AutoAuditQuestions::class)->toFront($question)['sources']);
+        $missing = $sources->firstWhere('log_id', $empty->id);
+        $this->assertSame('основной', $missing['branch']);
+        $this->assertSame('attach', $missing['action']);
+        $this->assertSame('Ош', $sources->firstWhere('name', 'отчёт-ош.pdf')['branch']);
+        $this->assertNull($sources->firstWhere('name', 'осв.xls')['branch']);
+        // Оба филиала уже в строке: пустышек из сметы не добавляем.
+        $this->assertCount(0, $sources->whereNotNull('note'));
+    }
+
+    /** Файл не из этой задачи или уже не из строки: ничего не трогаем, просим обновить страницу. */
+    public function test_fix_refuses_a_document_outside_the_task(): void
+    {
+        $this->tenant->setAutoAuditFindingsEnabled(true);
+        $doer = $this->accountant();
+        [, $mismatch] = $this->mismatchRow();
+        $this->ownedBy('осв.xls', $doer);
+        $this->ownedBy('отчёт.pdf', $doer);
+
+        $sheet  = $this->logOf('осв.xls');
+        $report = $this->logOf('отчёт.pdf')->documents()->sole();
+
+        $this->actingAs($doer, 'employee')
+            ->post(route('buhtasks.audit-questions.fix', AutoAuditFinding::sole()), [
+                'result_id'   => $mismatch->id,
+                'log_id'      => $sheet->id,
+                'document_id' => $report->id,
+                'file'        => UploadedFile::fake()->create('осв-новая.xls', 5),
+            ], ['Accept' => 'application/json'])
+            ->assertStatus(409);
+
+        $this->assertNotNull(BuhTaskDocument::find($report->id));
+        $this->assertSame(['осв.xls'], $sheet->documents()->pluck('name')->all());
+        $this->assertSame(0, AutoAuditFindingMessage::count());
+    }
+
     public function test_fix_that_did_not_help_brings_the_question_back(): void
     {
         $this->tenant->setAutoAuditFindingsEnabled(true);

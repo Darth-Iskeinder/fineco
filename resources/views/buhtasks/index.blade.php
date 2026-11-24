@@ -1741,36 +1741,65 @@
                     <template x-if="auditModal.q.difference !== null">
                         <div class="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 px-3 py-2">
                             <div><p class="text-xs text-slate-400">ОСВ</p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.left_value)"></p></div>
-                            <div><p class="text-xs text-slate-400">Документ</p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.right_value)"></p></div>
+                            <div><p class="text-xs text-slate-400" x-text="auditRightLabel(auditModal.q)"></p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.right_value)"></p></div>
                             <div><p class="text-xs text-slate-400">Разница</p><p class="font-semibold text-red-600" x-text="auditMoney(auditModal.q.difference)"></p></div>
                         </div>
                     </template>
 
-                    <p x-show="auditModal.q.reason" class="text-slate-600" x-text="auditModal.q.reason"></p>
+                    {{-- Что случилось и что делать, простыми словами. Причина от проверки ниже мелко: в ней подробности. --}}
+                    <div :class="auditModal.q.outcome === 'mismatch' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-800'"
+                         class="rounded-xl px-3 py-2" x-text="auditHeadline(auditModal.q)"></div>
+                    <p x-show="auditModal.q.reason" class="text-xs text-slate-400" x-text="auditModal.q.reason"></p>
 
-                    <div class="space-y-1">
-                        <template x-for="(src, i) in auditModal.q.sources" :key="i">
-                            <div class="text-xs">
-                                <span class="text-slate-400" x-text="src.label + (src.employee ? ', ' + src.employee : '') + ':'"></span>
-                                <template x-if="src.url">
-                                    <a :href="docTabUrl(src)" @click="openDocFromLink($event, src)" target="_blank"
-                                       class="text-indigo-600 hover:underline" x-text="src.name"></a>
+                    {{-- Документы по видам. У филиальных отчётов строка на каждый филиал и их сумма:
+                         ОСВ одна на компанию, с ней сверяется сумма филиалов. Кнопка у каждого файла
+                         своя, чтобы замена одной формы не трогала форму другого филиала. --}}
+                    <div class="space-y-2">
+                        <template x-for="group in auditGroups(auditModal.q)" :key="group.label">
+                            <div class="rounded-xl border border-slate-100 overflow-hidden">
+                                <div class="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50">
+                                    <span class="text-xs font-semibold text-slate-500 uppercase tracking-wider" x-text="group.label"></span>
+                                    <span class="text-xs text-slate-400" x-text="group.caption"></span>
+                                </div>
+                                <template x-for="(src, i) in group.rows" :key="i">
+                                    <div class="flex items-center gap-2 px-3 py-2 border-t border-slate-100 first:border-t-0 text-xs">
+                                        <span x-show="src.branch"
+                                              class="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-700"
+                                              x-text="src.branch"></span>
+                                        <div class="min-w-0 flex-1">
+                                            <template x-if="src.url">
+                                                <a :href="docTabUrl(src)" @click="openDocFromLink($event, src)" target="_blank"
+                                                   class="text-indigo-600 hover:underline break-words" x-text="src.name"></a>
+                                            </template>
+                                            {{-- Файл после проверки заменили: старого нет, даём то, что лежит в задаче сейчас. --}}
+                                            <template x-if="src.replaced">
+                                                <span>
+                                                    <span class="text-slate-400 line-through" x-text="src.name"></span>
+                                                    <span class="text-slate-500" x-text="src.current.length ? 'заменён:' : '(удалён)'"></span>
+                                                    <template x-for="(doc, j) in src.current" :key="j">
+                                                        <a :href="docTabUrl(doc)" @click="openDocFromLink($event, doc)" target="_blank"
+                                                           class="text-indigo-600 hover:underline" x-text="doc.name"></a>
+                                                    </template>
+                                                </span>
+                                            </template>
+                                            <span x-show="!src.url && !src.replaced && !src.note" class="font-medium text-amber-700">Файла пока нет</span>
+                                            {{-- Филиал есть в смете, но документа в сверке нет: задачи не было или она в работе. --}}
+                                            <span x-show="src.note" class="font-medium text-slate-500" x-text="src.note"></span>
+                                            {{-- Файл лежит в задаче пропущенного месяца, но ведомостью за него не прочитался. --}}
+                                            <p x-show="src.gap && src.reason" class="text-rose-600" x-text="src.reason"></p>
+                                            <p x-show="src.employee" class="text-slate-400" x-text="src.employee"></p>
+                                        </div>
+                                        <span x-show="src.value !== null" class="flex-shrink-0 font-medium text-slate-700 tabular-nums" x-text="auditMoney(src.value)"></span>
+                                        <button type="button" x-show="src.action" @click="auditPick(src)"
+                                                :class="src.action === 'attach' ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'border border-indigo-200 text-indigo-600 hover:bg-indigo-50'"
+                                                class="flex-shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
+                                                x-text="src.action === 'attach' ? 'Приложить' : 'Заменить'"></button>
+                                    </div>
                                 </template>
-                                {{-- Файл после проверки заменили: старого нет, даём то, что лежит в задаче сейчас. --}}
-                                <template x-if="src.replaced">
-                                    <span>
-                                        <span class="text-slate-400 line-through" x-text="src.name"></span>
-                                        <span class="text-slate-500" x-text="src.current.length ? 'заменён:' : '(удалён)'"></span>
-                                        <template x-for="(doc, j) in src.current" :key="j">
-                                            <a :href="docTabUrl(doc)" @click="openDocFromLink($event, doc)" target="_blank"
-                                               class="text-indigo-600 hover:underline" x-text="doc.name"></a>
-                                        </template>
-                                    </span>
-                                </template>
-                                <span x-show="!src.url && !src.replaced" class="text-slate-500">файл не приложен</span>
-                                {{-- Файл лежит в задаче пропущенного месяца, но ведомостью за него не прочитался. --}}
-                                <span x-show="src.gap && src.reason" class="text-rose-600" x-text="src.reason"></span>
-                                <span x-show="src.value !== null" class="text-slate-500" x-text="auditMoney(src.value)"></span>
+                                <div x-show="group.sum !== null" class="flex items-center justify-between gap-2 px-3 py-2 border-t border-slate-100 bg-slate-50 text-xs">
+                                    <span class="font-medium text-slate-600">Сумма филиалов</span>
+                                    <span class="font-semibold text-slate-700 tabular-nums" x-text="auditMoney(group.sum)"></span>
+                                </div>
                             </div>
                         </template>
                     </div>
@@ -1791,32 +1820,18 @@
                 </div>
 
                 <div class="px-6 pb-5">
-                    <div x-show="auditModal.q.fix.length > 0" class="flex items-center bg-slate-100 rounded-xl p-1 gap-1 mb-3">
-                        <button type="button" @click="auditModal.mode = 'explain'"
-                                :class="auditModal.mode === 'explain' ? 'bg-white shadow-sm text-indigo-600' : 'text-slate-500 hover:text-slate-700'"
-                                class="flex-1 px-3 py-1.5 rounded-lg text-sm font-medium transition-all">Объяснить</button>
-                        <button type="button" @click="auditModal.mode = 'fix'"
-                                :class="auditModal.mode === 'fix' ? 'bg-white shadow-sm text-indigo-600' : 'text-slate-500 hover:text-slate-700'"
-                                class="flex-1 px-3 py-1.5 rounded-lg text-sm font-medium transition-all"
-                                x-text="auditModal.q.fix.some(f => f.action === 'replace') ? 'Заменить файл' : 'Приложить файл'"></button>
-                    </div>
-
                     <div x-show="auditModal.mode === 'explain'">
-                        <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Почему так</label>
+                        <p class="mb-2 text-xs text-slate-500" x-text="auditAnswerHint(auditModal.q)"></p>
+                        <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1"
+                               x-text="auditModal.q.outcome === 'mismatch' ? 'Откуда разница' : 'Ваш ответ'"></label>
                         <textarea x-model="auditModal.body" rows="3" maxlength="2000"
-                                  placeholder="Например: разница из-за возврата, так и должно быть"
+                                  :placeholder="auditModal.q.outcome === 'mismatch' ? 'Например: часть суммы прошла уже в следующем месяце' : 'Например: отчёт сдали на бумаге, файла не будет'"
                                   class="w-full text-sm border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 resize-none"></textarea>
-                        <p class="mt-1 text-xs text-slate-400">Ответ увидит руководитель и решит, принять его или нет. <a href="{{ route('docs.section', 'auto-audit') }}" target="_blank" class="text-indigo-600 hover:underline">Как отвечать на вопросы</a></p>
+                        <p class="mt-1 text-xs text-slate-400">Руководитель прочитает ответ и решит, принять его или нет. <a href="{{ route('docs.section', 'auto-audit') }}" target="_blank" class="text-indigo-600 hover:underline">Как отвечать на вопросы</a></p>
                     </div>
 
                     <div x-show="auditModal.mode === 'fix'" class="space-y-2">
-                        <template x-for="f in auditModal.q.fix" :key="f.log_id">
-                            <label class="flex items-start gap-2 text-sm cursor-pointer">
-                                <input type="radio" :value="f.log_id" x-model.number="auditModal.logId" class="mt-0.5"
-                                       x-show="auditModal.q.fix.length > 1">
-                                <span class="text-slate-500"><span class="font-medium text-slate-700" x-text="f.label"></span><span x-text="f.action === 'replace' ? ': заменит ' + f.files.join(', ') : ': приложит файл к задаче'"></span></span>
-                            </label>
-                        </template>
+                        <p class="text-sm text-slate-700" x-text="auditFixTitle()"></p>
                         <input type="file" x-ref="auditFile" accept=".pdf,.xls,.xlsx"
                                class="block w-full text-sm text-slate-600 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-slate-100 file:text-slate-700 file:text-sm">
                         <p class="text-xs text-slate-400">Задача останется закрытой, дата выполнения не изменится. Новый файл система проверит при следующей проверке.</p>
@@ -1825,10 +1840,9 @@
                     <p x-show="auditModal.error" class="mt-2 text-xs text-rose-500" x-text="auditModal.error"></p>
 
                     <div class="flex gap-3 mt-4">
-                        <button type="button" @click="closeAuditQuestion()"
-                                class="flex-1 py-2.5 px-4 border border-slate-200 text-slate-600 text-sm font-medium rounded-xl hover:bg-slate-50 transition-colors">
-                            Отмена
-                        </button>
+                        <button type="button" @click="auditModal.mode === 'fix' ? auditCancelFix() : closeAuditQuestion()"
+                                class="flex-1 py-2.5 px-4 border border-slate-200 text-slate-600 text-sm font-medium rounded-xl hover:bg-slate-50 transition-colors"
+                                x-text="auditModal.mode === 'fix' ? 'Назад' : 'Отмена'"></button>
                         <button type="button" @click="submitAuditQuestion()" :disabled="auditModal.saving"
                                 class="flex-1 py-2.5 px-4 bg-indigo-600 text-white text-sm font-medium rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-colors"
                                 x-text="auditModal.mode === 'fix' ? 'Загрузить' : 'Отправить руководителю'"></button>
@@ -2588,7 +2602,7 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
         // это не задачи, и счётчики, таймеры и чеклист их не касаются.
         auditQuestions: JSON.parse(document.getElementById('audit-questions-data')?.textContent || '[]'),
         auditOnly: false,
-        auditModal: { show: false, q: null, mode: 'explain', body: '', logId: null, saving: false, error: '' },
+        auditModal: { show: false, q: null, mode: 'explain', body: '', target: null, saving: false, error: '' },
         completedPage: 1,
         completedPerPage: 20,
         completedItem: null,
@@ -3331,10 +3345,10 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
         },
 
         auditDays(q) {
-            if (q.days === 0) return 'висит с сегодня';
+            if (q.days === 0) return 'ждёт ответа с сегодня';
             const n = q.days, m10 = n % 10, m100 = n % 100;
             const word = m10 === 1 && m100 !== 11 ? 'день' : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'дня' : 'дней');
-            return 'висит ' + n + ' ' + word;
+            return 'ждёт ответа ' + n + ' ' + word;
         },
 
         auditMoney(v) {
@@ -3342,15 +3356,113 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
         },
 
         openAuditQuestion(q) {
-            this.auditModal = {
-                show: true, q, mode: 'explain', body: '',
-                logId: q.fix.length ? q.fix[0].log_id : null,
-                saving: false, error: '',
-            };
+            this.auditModal = { show: true, q, mode: 'explain', body: '', target: null, saving: false, error: '' };
         },
 
         closeAuditQuestion() {
-            this.auditModal = { show: false, q: null, mode: 'explain', body: '', logId: null, saving: false, error: '' };
+            this.auditModal = { show: false, q: null, mode: 'explain', body: '', target: null, saving: false, error: '' };
+        },
+
+        /**
+         * Документы вопроса по видам, в порядке строки: ОСВ, отчёт, форма 161. Если отчёт
+         * сдают несколько филиалов, у группы есть сумма: именно она сверяется с ОСВ.
+         */
+        auditGroups(q) {
+            const groups = [];
+            for (const src of q.sources) {
+                let g = groups.find(x => x.label === src.label);
+                if (!g) groups.push(g = { label: src.label, rows: [], sum: null, caption: '' });
+                g.rows.push(src);
+            }
+            const branched = groups.filter(g => g.rows.some(s => s.branch));
+            for (const g of groups) {
+                const n = new Set(g.rows.filter(s => s.branch).map(s => s.branch)).size;
+                if (n > 1) {
+                    g.caption = n + ' ' + (n < 5 ? 'филиала' : 'филиалов') + ', считаем вместе';
+                    // Сумма только по полному набору: без формы одного филиала она вводит в заблуждение.
+                    const known = g.rows.every(s => s.value !== null && s.value !== undefined);
+                    g.sum = known ? g.rows.reduce((sum, s) => sum + Number(s.value), 0) : null;
+                } else if (branched.length && g.label === 'ОСВ') {
+                    g.caption = 'одна на компанию';
+                }
+            }
+            return groups;
+        },
+
+        /** Документ в винительном падеже: «не приложили форму 161». */
+        auditDocName(label) {
+            return { 'Форма 161': 'форму 161', 'Отчёт по ЕН': 'отчёт по ЕН', 'ОСВ': 'ОСВ' }[label] || label;
+        },
+
+        /**
+         * Первая фраза окна: что случилось и что с этим делать. Без канцелярита: человек
+         * должен понять с одного прочтения, нужно ли ему что-то прикладывать.
+         */
+        auditHeadline(q) {
+            const lacking = q.sources.filter(s => s.branch && s.side !== 'osv' && !s.url && !s.replaced);
+            if (lacking.length) {
+                const doc = this.auditDocName(lacking[0].label);
+                const who = lacking.length > 1
+                    ? 'филиалов ' + lacking.map(s => '«' + s.branch + '»').join(', ')
+                    : 'филиала «' + lacking[0].branch + '»';
+                return lacking.some(s => s.action === 'attach')
+                    ? 'Похоже, не приложили ' + doc + ' ' + who + '. Добавьте файл кнопкой «Приложить», и после следующей проверки вопрос закроется сам.'
+                    : 'Не хватает ' + ({ 'Форма 161': 'формы 161', 'Отчёт по ЕН': 'отчёта по ЕН' }[lacking[0].label] || lacking[0].label) + ' ' + who + ', здесь её не приложить. Если всё в порядке, напишите пару слов, руководитель увидит.';
+            }
+            if (q.outcome === 'mismatch') {
+                const diff = Number(q.left_value) - Number(q.right_value);
+                return 'Суммы не сходятся: в ОСВ на ' + this.auditMoney(Math.abs(diff)) + (diff > 0 ? ' больше' : ' меньше')
+                    + '. Если приложили не тот файл, замените его. Если всё верно, напишите, откуда разница.';
+            }
+            if (q.outcome === 'missing_document') {
+                const missing = q.sources.filter(s => !s.url && !s.replaced && !s.note);
+                const docs = [...new Set(missing.map(s => this.auditDocName(s.label)))].join(', ') || 'документ';
+                return missing.some(s => s.action === 'attach')
+                    ? 'Похоже, не приложили ' + docs + '. Добавьте файл кнопкой «Приложить», и после следующей проверки вопрос закроется сам.'
+                    : 'Похоже, не приложили ' + docs + '. Если документа и не должно быть, напишите почему.';
+            }
+            return {
+                wrong_document: 'В задаче лежит не тот документ. Замените его на нужный.',
+                wrong_period: 'Файл за другой период. Замените его на файл за нужный месяц.',
+                unreadable: 'Файл не открывается. Приложите его ещё раз кнопкой «Заменить».',
+            }[q.outcome] || q.outcome_label;
+        },
+
+        auditAnswerHint(q) {
+            const fix = q.sources.some(s => s.action === 'replace') ? 'Приложили не тот файл? Нажмите «Заменить» рядом с ним. ' : '';
+            return fix + (q.outcome === 'mismatch'
+                ? 'Если с документами всё в порядке, просто напишите, откуда разница.'
+                : 'Если всё в порядке, просто напишите, как было на самом деле.');
+        },
+
+        /** Подпись второго числа: у филиалов это их сумма, а не один документ. */
+        auditRightLabel(q) {
+            return q.sources.some(s => s.branch && s.side !== 'osv') ? 'Сумма филиалов' : 'Документ';
+        },
+
+        /** «Заменить» или «Приложить» у строки документа: дальше выбор файла. */
+        auditPick(src) {
+            const m = this.auditModal;
+            m.target = src;
+            m.mode = 'fix';
+            m.error = '';
+            if (this.$refs.auditFile) this.$refs.auditFile.value = '';
+        },
+
+        auditCancelFix() {
+            const m = this.auditModal;
+            m.target = null;
+            m.mode = 'explain';
+            m.error = '';
+        },
+
+        auditFixTitle() {
+            const t = this.auditModal.target;
+            if (!t) return '';
+            const where = t.label + (t.branch ? ', филиал «' + t.branch + '»' : '');
+            return t.action === 'replace'
+                ? 'Заменить «' + t.name + '» (' + where + ') на новый файл:'
+                : 'Приложить файл в задачу (' + where + '):';
         },
 
         /** Ответ ушёл: вопрос пропадает из списка, пока руководитель не решит или прогон не покажет новое. */
@@ -3366,7 +3478,8 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
                 if (!file) { m.error = 'Выберите файл'; return; }
                 const fd = new FormData();
                 fd.append('result_id', m.q.result_id);
-                fd.append('log_id', m.logId);
+                fd.append('log_id', m.target.log_id);
+                if (m.target.document_id) fd.append('document_id', m.target.document_id);
                 fd.append('file', file);
                 m.saving = true;
                 data = await this.postForm(`/buhtasks/audit-questions/${m.q.id}/fix`, fd, 'Обновите страницу и проверьте, приложился ли файл.');
