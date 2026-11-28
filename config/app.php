@@ -130,4 +130,10 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    | Запись отрезков таймера для «Фото рабочего дня» (WorkClockSegment). Включена по
+    | умолчанию; WORK_CLOCK_SEGMENTS=false в .env выключает запись без отката кода.
+    */
+    'work_clock_segments' => (bool) env('WORK_CLOCK_SEGMENTS', true),
+
 ];

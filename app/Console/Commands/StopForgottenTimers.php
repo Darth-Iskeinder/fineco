@@ -76,7 +76,7 @@ class StopForgottenTimers extends Command
                     ) . "  [{$tenant->name}]");
 
                     if ($this->option('apply')) {
-                        $task->pauseClockAt($stopAt);
+                        $task->pauseClockAt($stopAt, bySystem: true);
                     }
 
                     return true;

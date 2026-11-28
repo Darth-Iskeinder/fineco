@@ -3,6 +3,7 @@
 namespace App\Models\Concerns;
 
 use App\Models\Employee;
+use App\Models\WorkClockSegment;
 use Illuminate\Support\Carbon;
 
 /**
@@ -19,6 +20,15 @@ trait HasWorkClock
 
     public const CLOCK_TIMEZONE = 'Asia/Bishkek';
 
+    /** Паузу поставила ночная команда, а не человек. Не колонка: живёт до конца сохранения. */
+    public bool $clockStoppedBySystem = false;
+
+    /** Каждое сохранение, где прибавилось время, оставляет отрезок для «Фото рабочего дня». */
+    public static function bootHasWorkClock(): void
+    {
+        static::updated(fn ($task) => WorkClockSegment::recordFrom($task));
+    }
+
     /**
      * Досчитывает работу с последнего запуска до $at в paused_seconds.
      * Статус не меняет: это дело вызывающего.
@@ -30,12 +40,18 @@ trait HasWorkClock
         }
     }
 
-    /** Пауза с засчитанным временем до $at. Сохраняет. */
-    public function pauseClockAt(\DateTimeInterface $at): void
+    /** Пауза с засчитанным временем до $at. Сохраняет. $bySystem: ночная команда, не человек. */
+    public function pauseClockAt(\DateTimeInterface $at, bool $bySystem = false): void
     {
         $this->bankWorkedTime($at);
         $this->status = 'paused';
-        $this->save();
+        $this->clockStoppedBySystem = $bySystem;
+
+        try {
+            $this->save();
+        } finally {
+            $this->clockStoppedBySystem = false;
+        }
     }
 
     /** Ночной прогон по Бишкеку: гасит то, что запустили после вечерней паузы. */
