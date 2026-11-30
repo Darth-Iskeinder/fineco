@@ -75,7 +75,7 @@
 {{-- Вопросы автоаудита к этому бухгалтеру. Отдельным блоком, а не аргументом buhTasks: у того
      их и так тринадцать, и порядок легко перепутать. --}}
 <script type="application/json" id="audit-questions-data">@json($auditQuestions ?? [])</script>
-<div x-data="buhTasks({{ json_encode($tasks) }}, {{ $year }}, {{ $month }}, {{ json_encode($allClients) }}, {{ json_encode($completed) }}, {{ json_encode($employees) }}, {{ $employee->id }}, {{ json_encode($catalog) }}, {{ json_encode($teamTasks) }}, {{ json_encode($teamMembers) }}, {{ json_encode($assignedTasks) }}, {{ (int) $assignedAlertCount }}, {{ (int) $assignedDoneDays }}, {{ json_encode($employeeClients) }}, {{ \App\Services\AdhocAssignments::MAX_TASKS }})" x-cloak>
+<div x-data="buhTasks({{ json_encode($tasks) }}, {{ $year }}, {{ $month }}, {{ json_encode($allClients) }}, {{ json_encode($employees) }}, {{ $employee->id }}, {{ json_encode($catalog) }}, {{ $hasTeam ? 'true' : 'false' }}, {{ json_encode($assignedTasks) }}, {{ (int) $assignedAlertCount }}, {{ (int) $assignedDoneDays }}, {{ json_encode($employeeClients) }}, {{ \App\Services\AdhocAssignments::MAX_TASKS }})" x-cloak>
 
     {{-- Подсказка «поставлена на паузу»: у сотрудника идёт только один таймер, запуск
          новой задачи останавливает прежнюю. Без подсказки таймер просто «пропадал» бы. --}}
@@ -186,8 +186,9 @@
                  От фильтра по компании не зависит: включил без компании: видишь всё по всем
                  своим компаниям, выбрал компанию, видишь только по ней. Видна кнопка только тем,
                  у кого такие задачи есть, то есть главбуху. --}}
-            <button type="button" x-show="teamRows.length > 0"
+            <button type="button" x-show="hasTeam && (!teamLoaded || teamRows.length > 0)"
                     @click="toggleTeam()"
+                    :disabled="teamLoading"
                     :title="showTeam
                         ? 'Скрыть задачи бухгалтеров'
                         : 'Показать задачи бухгалтеров по моим компаниям'"
@@ -197,7 +198,8 @@
                     class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-sm font-medium transition-colors whitespace-nowrap">
                 <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
                 <span>Задачи бухгалтеров</span>
-                <span class="text-xs opacity-80" x-text="teamRows.length"></span>
+                {{-- Число появляется после первой загрузки: заранее строки не считаем --}}
+                <span class="text-xs opacity-80" x-text="teamLoading ? '…' : (teamLoaded ? teamRows.length : '')"></span>
             </button>
 
             {{-- Вопросы автоаудита показываются только по этой кнопке. В обычном списке их нет:
@@ -837,7 +839,10 @@
                 <span>История выполненных задач за последние <span class="font-semibold text-slate-700">{{ $completedDays }} дней</span></span>
                 <span x-show="completed.length > 0" class="text-slate-400 hidden sm:inline">· двойной клик — детали</span>
             </div>
-            <template x-if="completed.length === 0">
+            <template x-if="!completedLoaded">
+                <div class="px-6 py-10 text-center text-sm text-slate-400" x-text="completedLoading ? 'Загружаю выполненные…' : 'Не удалось загрузить. Откройте вкладку ещё раз.'"></div>
+            </template>
+            <template x-if="completedLoaded && completed.length === 0">
                 <div class="px-6 py-10 text-center text-sm text-slate-400">За последние {{ $completedDays }} дней нет выполненных задач.</div>
             </template>
             {{-- Ничего не нашлось по фильтрам: отдельный текст, чтобы не читалось как «задач нет вообще» --}}
@@ -2553,7 +2558,7 @@ const TASK_STATUS_LABELS = {
     review:  'На проверке',
 };
 
-function buhTasks(initialTasks, year, month, allClients, completed, employees, currentEmployeeId, catalog, teamTasks, teamMembers, assignedTasks, assignedAlertCount, assignedDoneDays, employeeClients, maxBatchTasks) {
+function buhTasks(initialTasks, year, month, allClients, employees, currentEmployeeId, catalog, hasTeam, assignedTasks, assignedAlertCount, assignedDoneDays, employeeClients, maxBatchTasks) {
     // File-объекты держим вне реактивного state — Alpine оборачивает объекты в Proxy,
     // что ломает внутренние методы File/Blob при передаче в FormData
     const pendingFiles = new Map();
@@ -2597,7 +2602,11 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
             doc_uploading: false,
             children: (t.children || []).map(c => ({ ...c, doc_uploading: false })),
         })),
-        completed: completed || [],
+        // Вкладка «Выполненные» грузится при первом открытии (completedTab): со страницей
+        // она стоила трети её времени, а заходят туда не каждый раз.
+        completed: [],
+        completedLoaded: false,
+        completedLoading: false,
         // Вопросы автоаудита к этому бухгалтеру (см. AutoAuditQuestions). Отдельно от tasks:
         // это не задачи, и счётчики, таймеры и чеклист их не касаются.
         auditQuestions: JSON.parse(document.getElementById('audit-questions-data')?.textContent || '[]'),
@@ -2631,10 +2640,14 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
         ticker: null,
         now: Math.floor(Date.now() / 1000),
         // Текущие задачи бухгалтеров по моим клиентам. Своей вкладки у них больше нет:
-        // они подмешиваются в основной список тумблером ниже. Массив остаётся исходником
-        // для teamRows, а teamMembers нужен подписям в воронке «Исполнитель».
-        teamTasks: teamTasks || [],
-        teamMembers: teamMembers || [],
+        // они подмешиваются в основной список тумблером ниже. Грузятся при первом
+        // включении (teamTab): у главбуха на всю фирму это заметная часть времени страницы.
+        // hasTeam от сервера решает только, показывать ли тумблер; teamMembers нужен
+        // подписям в воронке «Исполнитель».
+        hasTeam: !!hasTeam,
+        teamLoaded: false,
+        teamLoading: false,
+        teamMembers: [],
 
         // Тумблер «Задачи бухгалтеров» в основном списке. Выключен: человек видит свой
         // список, как и раньше. Включён: в тот же список подмешиваются задачи его
@@ -2642,22 +2655,10 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
         // за собой. Компанию при этом выбирать не обязательно: это два независимых фильтра.
         showTeam: false,
 
-        // Те же задачи бухгалтеров, но в форме строки основного списка. Держим отдельным
-        // массивом, а не подмешиваем в tasks: по tasks считаются свои счётчики (прогресс,
-        // «поручено мне», чеклист), и чужие строки исказили бы их все разом.
-        //
-        // Полей у них меньше: ни времени, ни документов, ни подпунктов: по чужой задаче
-        // мы показываем только стадию. Отсутствие полей строку не ломает, разметка их
-        // пропускает, а _seq продолжает нумерацию своих, чтобы сортировка была общей.
-        teamRows: (teamTasks || []).map((t, i) => ({
-            ...t,
-            is_team: true,
-            loading: false,
-            elapsed_seconds: null,
-            children: [],
-            documents: [],
-            _seq: (initialTasks || []).length + i,
-        })),
+        // Те же задачи бухгалтеров, но в форме строки основного списка (см. loadTeam).
+        // Держим отдельным массивом, а не подмешиваем в tasks: по tasks считаются свои
+        // счётчики (прогресс, «поручено мне», чеклист), и чужие строки исказили бы их все разом.
+        teamRows: [],
         // Вкладка «Я поручил»: задачи, заведённые другим сотрудникам
         // loading проставляем явно: строка приходит с сервера без него, а по нему
         // считается disabled у кнопок «Принять»/«Вернуть».
@@ -2904,10 +2905,54 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
          * чужими строками, и оставленный в ней фильтр молча прятал бы свои же задачи,
          * а снять его было бы негде.
          */
-        toggleTeam() {
-            this.showTeam = !this.showTeam;
+        async toggleTeam() {
+            if (this.teamLoading) return;
+            // Включаем, только когда строки уже есть: иначе тумблер горел бы над списком,
+            // в котором чужих задач нет, и это читалось бы как «у бухгалтеров всё сделано».
+            if (!this.showTeam && !this.teamLoaded && !(await this.loadTeam())) return;
+            this.showTeam = !this.showTeam && this.teamRows.length > 0;
             if (!this.showTeam && this.filters.doer.length) this.filters.doer = [];
             this.afterFilterChange();
+        },
+
+        /**
+         * Задачи бухгалтеров с сервера, один раз за открытие страницы. Возвращает false,
+         * если не вышло (причину человек уже увидел). Полей у строк меньше, чем у своих:
+         * ни времени, ни документов, ни подпунктов, по чужой задаче видна только стадия.
+         * _seq продолжает нумерацию своих, чтобы сортировка была общей.
+         */
+        async loadTeam() {
+            this.teamLoading = true;
+            const data = await this.getJson('{{ route('buhtasks.team') }}');
+            this.teamLoading = false;
+            if (!data) return false;
+
+            const base = this.tasks.reduce((m, t) => Math.max(m, t._seq ?? -1), -1) + 1;
+            this.teamRows = (data.teamTasks || []).map((t, i) => ({
+                ...t,
+                is_team: true,
+                loading: false,
+                elapsed_seconds: null,
+                children: [],
+                documents: [],
+                _seq: base + i,
+            }));
+            this.teamMembers = data.teamMembers || [];
+            this.teamLoaded = true;
+            this.applySort(); // если список уже отсортирован, чужие строки встают по тому же правилу
+            return true;
+        },
+
+        /** Вкладка «Выполненные» с сервера, один раз за открытие страницы. */
+        async loadCompleted() {
+            if (this.completedLoaded || this.completedLoading) return;
+            this.completedLoading = true;
+            const data = await this.getJson('{{ route('buhtasks.completed') }}');
+            this.completedLoading = false;
+            if (!data) return;
+            // Закрытое за время загрузки уже пришло с сервера: сверху ничего не дописываем.
+            this.completed = data.completed || [];
+            this.completedLoaded = true;
         },
 
         /** Сколько активных задач мне поручили — цифра на кнопке фильтра. */
@@ -3907,19 +3952,32 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
 
             // Ссылка с отбором сильнее памяти браузера: пришли по ней — показываем ровно
             // то, что в ней написано, и запомненный свой срез не подмешиваем.
-            if (!this._readListFiltersFromUrl()) {
-                this._restoreListFilters();
-                // Адрес всегда описывает то, что на экране: иначе скопированная ссылка
-                // отдала бы коллеге чистый список вместо того же среза.
-                this._syncListFiltersToUrl();
+            const restoreFilters = () => {
+                if (!this._readListFiltersFromUrl()) {
+                    this._restoreListFilters();
+                    // Адрес всегда описывает то, что на экране: иначе скопированная ссылка
+                    // отдала бы коллеге чистый список вместо того же среза.
+                    this._syncListFiltersToUrl();
+                }
+
+                // Отбор кнопками над таблицей запоминается и попадает в адрес так же, как
+                // выбранное в воронках (там этим занимается afterFilterChange).
+                ['dueFilter', 'assignedOnly', 'showTeam'].forEach(f => this.$watch(f, () => {
+                    this._saveListFilters();
+                    this._syncListFiltersToUrl();
+                }));
+            };
+            // Тумблер был включён (в ссылке или в памяти): строки бухгалтеров нужны раньше
+            // остального отбора, от них зависит, какие значения воронок живые. Список
+            // при этом уже на экране, своё человек видит сразу.
+            if (this.hasTeam && this._teamWanted()) {
+                this.loadTeam().then(restoreFilters);
+            } else {
+                restoreFilters();
             }
 
-            // Отбор кнопками над таблицей запоминается и попадает в адрес так же, как
-            // выбранное в воронках (там этим занимается afterFilterChange).
-            ['dueFilter', 'assignedOnly', 'showTeam'].forEach(f => this.$watch(f, () => {
-                this._saveListFilters();
-                this._syncListFiltersToUrl();
-            }));
+            // «Выполненные» грузим при первом заходе на вкладку.
+            this.$watch('viewMode', (mode) => { if (mode === 'completed') this.loadCompleted(); });
             // Поиск в память не пишем (см. _saveListFilters), но в ссылке он нужен.
             this.$watch('listSearch', () => this._syncListFiltersToUrl());
             // Счётчики в открытом меню считаются от остального отбора — держим их свежими.
@@ -4013,6 +4071,17 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
             window.history.replaceState(null, '', qs ? location.pathname + '?' + qs : location.pathname);
         },
 
+        /** Включён ли тумблер «Задачи бухгалтеров» в ссылке или (если отбора в ссылке нет) в памяти. */
+        _teamWanted() {
+            const params = new URLSearchParams(location.search);
+            const hasOwn = this.facets.some(f => params.getAll(f.key).length > 0)
+                || ['q', 'due', 'assigned', 'team'].some(k => params.has(k));
+            if (hasOwn) return params.get('team') === '1';
+            try {
+                return !!JSON.parse(localStorage.getItem(this._listFiltersKey()) || 'null')?.showTeam;
+            } catch (e) { return false; }
+        },
+
         /** Прочитать отбор из адреса. Возвращает false, если в ссылке его нет. */
         _readListFiltersFromUrl() {
             const params = new URLSearchParams(location.search);
@@ -4058,6 +4127,31 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
 
         csrf() {
             return document.querySelector('meta[name="csrf-token"]').content;
+        },
+
+        // Чтение данных вкладки. Ошибки разбираем так же, как в post(): наружу null,
+        // а человек видит причину, а не пустую вкладку без объяснений.
+        async getJson(url) {
+            let r;
+            try {
+                r = await fetch(url, { headers: { 'Accept': 'application/json' } });
+            } catch (e) {
+                alert('Не удалось связаться с сервером. Проверьте связь и повторите.');
+                return null;
+            }
+            if ((r.redirected && /\/login(\?|$)/.test(r.url)) || r.status === 401 || r.status === 419) {
+                alert('Сессия истекла. Обновите страницу и войдите заново.');
+                return null;
+            }
+            const text = await r.text();
+            try {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return JSON.parse(text);
+            } catch (e) {
+                this.reportBadResponse(url, r.status, text);
+                alert('Не удалось загрузить данные. Обновите страницу и повторите.');
+                return null;
+            }
         },
 
         // Единственная точка выхода на сервер для действий над задачами.
@@ -4213,6 +4307,8 @@ function buhTasks(initialTasks, year, month, allClients, completed, employees, c
 
         // Добавляет запись во вкладку «Выполненные» (форма как у контроллера при следующем заходе).
         addToCompleted(task, log) {
+            // Вкладку ещё не открывали: закрытая задача придёт с сервера вместе с остальными.
+            if (!this.completedLoaded) return;
             const cid = task.type === 'planned' ? 'log_' + log.id : 'adhoc_' + task.adhoc_id;
             if (this.completed.some(c => c.id === cid)) return; // защита от дубля при повторном закрытии
             this.completed.unshift({

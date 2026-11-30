@@ -113,9 +113,9 @@ class CompletedReportingPeriodTest extends TestCase
     {
         return collect(
             $this->actingAs($this->accountant, 'employee')
-                ->get(route('buhtasks.index'))
+                ->getJson(route('buhtasks.completed'))
                 ->assertOk()
-                ->viewData('completed')
+                ->json('completed')
         )->where('client_name', $this->client->name)->values()->all();
     }
 

@@ -138,9 +138,9 @@ class SubitemIsNotATaskTest extends TestCase
 
         $names = array_column(
             $this->actingAs($this->accountant, 'employee')
-                ->get(route('buhtasks.index'))
+                ->getJson(route('buhtasks.completed'))
                 ->assertOk()
-                ->viewData('completed'),
+                ->json('completed'),
             'name',
         );
 

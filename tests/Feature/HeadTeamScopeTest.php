@@ -98,10 +98,10 @@ class HeadTeamScopeTest extends TestCase
     private function completedNames(Employee $employee): array
     {
         $response = $this->actingAs($employee, 'employee')
-            ->get(route('buhtasks.index'))
+            ->getJson(route('buhtasks.completed'))
             ->assertOk();
 
-        return array_column($response->viewData('completed'), 'name');
+        return array_column($response->json('completed'), 'name');
     }
 
     public function test_head_sees_completed_task_on_his_own_client(): void
@@ -130,5 +130,37 @@ class HeadTeamScopeTest extends TestCase
         $task = $this->completedAdhoc($this->accountant, null, 'Задача без компании ' . uniqid());
 
         $this->assertNotContains($task->name, $this->completedNames($this->head));
+    }
+
+    /**
+     * «Выполненные» и строки бухгалтеров страница больше не несёт: у главбуха на всю фирму
+     * это две трети её времени. Тумблер виден по hasTeam, строки грузятся по клику.
+     */
+    public function test_page_only_says_whether_team_exists(): void
+    {
+        $headClient = $this->client('ТОО Главбуха ' . uniqid(), $this->head->id);
+        $task = $this->completedAdhoc($this->accountant, $headClient->id, 'В работе у бухгалтера ' . uniqid());
+        $task->update(['status' => 'pending', 'completed_at' => null]);
+
+        $page = $this->actingAs($this->head, 'employee')->get(route('buhtasks.index'))->assertOk();
+        $this->assertTrue($page->viewData('hasTeam'));
+        $this->assertArrayNotHasKey('completed', $page->original->getData());
+        $this->assertArrayNotHasKey('teamTasks', $page->original->getData());
+
+        $team = $this->actingAs($this->head, 'employee')->getJson(route('buhtasks.team'))->assertOk();
+        $this->assertContains($task->name, array_column($team->json('teamTasks'), 'name'));
+        $this->assertSame([['id' => $this->accountant->id, 'name' => 'Тест acc']], $team->json('teamMembers'));
+    }
+
+    public function test_accountant_without_own_clients_has_no_team(): void
+    {
+        $this->client('ТОО Главбуха ' . uniqid(), $this->head->id);
+
+        $page = $this->actingAs($this->accountant, 'employee')->get(route('buhtasks.index'))->assertOk();
+        $this->assertFalse($page->viewData('hasTeam'));
+
+        $this->actingAs($this->accountant, 'employee')->getJson(route('buhtasks.team'))
+            ->assertOk()
+            ->assertExactJson(['teamTasks' => [], 'teamMembers' => []]);
     }
 }

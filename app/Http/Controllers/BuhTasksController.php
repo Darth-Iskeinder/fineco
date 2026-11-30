@@ -193,301 +193,46 @@ class BuhTasksController extends Controller
         $myClientIds = Client::where('responsible_employee_id', $employee->id)->pluck('id');
 
         // Клиенты с задачами этого сотрудника, с непустой сметой (одна на клиента)
-        $clients = Client::query()
-            ->where($assignedToEmployee)
-            ->with([
-                'clientStatus',
-                'serviceSchedules',
-                'estimates' => fn($q) => $q
-                    ->with(['rootItems' => fn($q) => $q
-                        ->whereNull('parent_id')
-                        ->with('children.service')
-                        ->orderBy('sort_order'),
-                    ]),
-            ])
-            ->whereHas('estimates', fn($q) => $q
-                ->whereHas('rootItems', fn($q2) => $q2->whereNull('parent_id')))
-            ->orderBy('name')
-            ->get();
+        $clients = $this->estimateClients(fn ($q) => $q->where($assignedToEmployee));
 
         // Компании для формы «Добавить задачу»: те, что видит автор, и среди них — какие
         // закреплены за каждым сотрудником. Под сотрудником форма показывает только его.
         $allClients      = AdhocAssignments::authorClients($employee);
         $employeeClients = AdhocAssignments::linkedClientIds($allClients->pluck('id'));
 
-        // Правила активного списка:
-        //  - просроченные невыполненные — показываем ВСЕ, пока не закроют;
-        //  - предстоящие — на 30 дней вперёд от сегодня;
-        //  - выполненные — только в день закрытия (сегодня), дальше уходят во вкладку «Выполненные».
         $today       = CarbonImmutable::now()->startOfDay();
         $todayStr    = $today->toDateString();
-        $horizonEnd  = $today->addDays(30)->endOfDay();
-        $curStart    = $today->startOfMonth();
-        $year        = $curStart->year;
-        $month       = $curStart->month;
-        $curMonthIdx = $year * 12 + $month; // для отсечения будущих месяцев в списке
-        $historyFrom = $today->subDays(self::COMPLETED_HISTORY_DAYS)->startOfDay(); // глубина вкладки «Выполненные»
-        $backlogCutoff = CarbonImmutable::parse(self::BACKLOG_CUTOFF)->startOfDay(); // просрочку раньше июля 2026 не показываем
+        $year        = $today->year;
+        $month       = $today->month;
 
-        // Логи плановых задач (нужны статусы за прошлое для просрочки), ключ — «слот»:
-        // year-month-item + дата для weekly (due_date), иначе пусто. Так weekly-вхождения
-        // в одном месяце различаются, а помесячные логи (due_date=NULL) матчатся помесячно.
-        // Ограничиваем годом окна просрочки (6 мес назад) — старые логи всё равно не запрашиваются.
-        //
-        // Раньше логи брались только свои (where employee_id), и после смены исполнителя БП
-        // уже закрытые прошлые периоды всплывали у нового бухгалтера как «просрочено» —
-        // отметка о выполнении оставалась на прежнем исполнителе. Теперь берём логи всей
-        // зоны видимости и группируем по слоту без employee_id, а кому какой лог показать,
-        // решает logForEmployee(). Той же картой пользуется набор задач бухгалтеров.
-        $logs = BuhTaskLog::where(fn ($q) => $q
-                ->whereIn('client_id', $clients->pluck('id'))
-                ->orWhere('employee_id', $employee->id))
-            ->where('year', '>=', $today->subMonths(6)->year)
-            ->with('documents')
-            ->get()
-            ->groupBy(fn ($l) => $l->year . '-' . $l->month . '-' . $l->estimate_item_id
-                . ($l->due_date ? '-' . $l->due_date->toDateString() : ''));
+        // Логи плановых задач всей зоны видимости, по слотам (см. slotLogs). Раньше логи брались
+        // только свои, и после смены исполнителя БП закрытые прошлые периоды всплывали у нового
+        // бухгалтера как «просрочено». Кому какой лог показать, решает logForEmployee().
+        $logs = $this->slotLogs(fn ($q) => $q
+            ->whereIn('client_id', $clients->pluck('id'))
+            ->orWhere('employee_id', $employee->id), $today);
 
         // Все внеплановые задачи сотрудника (невыполненные висят, пока не закроют)
         $adhocs = BuhAdhocTask::where('employee_id', $employee->id)
             ->with('client', 'documents', 'creator:id,full_name')
             ->get();
 
-        // === Задачи бухгалтеров: подмешиваются в список главбуха тумблером ===
-        // Общий охват «команды» — задачи по МОИМ клиентам, кто бы их ни делал (кроме меня).
-        // Применяется к логам и внеплановым, в активном списке и во вкладке «Выполненные».
-        $teamScope = fn ($q) => $q->whereIn('client_id', $myClientIds);
-
+        // Имена для «До вас» в карточке задачи.
         $employeeNames = Employee::pluck('full_name', 'id');
-        $teamTasks = [];
-
-        // Предзагрузка БП по сметным позициям (нужны их методы расписания)
-        $serviceIds = $clients
-            ->flatMap(fn ($c) => $c->estimates->first()?->rootItems ?? collect())
-            ->pluck('service_id')->filter()->unique()->values();
-        $services = $serviceIds->isNotEmpty()
-            ? Service::whereIn('id', $serviceIds)->get()->keyBy('id')
-            : collect();
+        $services = $this->estimateServices($clients);
 
         // Плановые задачи из сметы.
         // Берём реальные даты срока от старта обслуживания клиента до +30 дней, затем оставляем:
         //  - просроченные невыполненные (все), предстоящие в пределах 30 дней, выполненные сегодня.
         // Квартальные/годовые всплывают сами за 30 дней до срока. Позиции без расписания
         // (ручные one_time или БП без периодичности) показываем как текущую задачу.
-        $tasks = [];
-        foreach ($clients as $client) {
-            $estimate = $client->estimates->first();
-            $items = $estimate?->rootItems ?? collect();
-            $overrides = $client->serviceSchedules->keyBy('service_id');
+        $tasks = $this->plannedRows($employee, $clients, $logs, $services, $employeeNames, $today, false);
 
-            // Просрочку показываем только за последние 6 месяцев (единая логика с воркером напоминаний),
-            // но не раньше старта обслуживания клиента, не раньше отсечки backlog (июль 2026)
-            // и не раньше начала генерации по смете (месяц её создания — холостой).
-            $lookbackStart = $today->subMonths(6);
-            if ($backlogCutoff->gt($lookbackStart)) {
-                $lookbackStart = $backlogCutoff;
-            }
-            if ($client->service_start_date) {
-                $serviceStart = CarbonImmutable::parse($client->service_start_date)->startOfDay();
-                if ($serviceStart->gt($lookbackStart)) {
-                    $lookbackStart = $serviceStart;
-                }
-            }
-            if ($estimate && $estimate->tasksStartFrom()->gt($lookbackStart)) {
-                $lookbackStart = $estimate->tasksStartFrom();
-            }
-            // Клиент вернулся в работу после перерыва: задачи считаем с даты возврата.
-            // За месяцы, когда его не обслуживали, на экране не должно быть ничего.
-            if ($resumedFrom = $client->tasksStartFrom()) {
-                if ($resumedFrom->gt($lookbackStart)) {
-                    $lookbackStart = $resumedFrom;
-                }
-            }
-
-            // Верхняя граница — конец обслуживания, если он назначен. У действующих
-            // клиентов дата пуста, и окно остаётся прежним.
-            $clientHorizon = $horizonEnd;
-            if ($serviceEnd = $client->serviceEndsAt()) {
-                if ($serviceEnd->lt($clientHorizon)) {
-                    $clientHorizon = $serviceEnd;
-                }
-            }
-
-            foreach ($items as $item) {
-                // Исполнитель позиции: assignee_id, при пустом — ответственный клиента.
-                // Свои БП идут в основной список; в набор «задачи бухгалтеров» идут БП моих
-                // клиентов, кто бы их ни делал.
-                $effectiveAssignee = (int) ($item->assignee_id ?? $client->responsible_employee_id);
-                $isMine = $effectiveAssignee === $employee->id;
-                $isTeam = !$isMine && $effectiveAssignee !== 0
-                    && (int) $client->responsible_employee_id === $employee->id;
-                if (!$isMine && !$isTeam) {
-                    continue;
-                }
-
-                $service  = $item->service_id ? $services->get($item->service_id) : null;
-                $override = $service ? $overrides->get($item->service_id) : null;
-                $resolved = $service ? $service->resolveForClient($override) : null;
-                // «Расписание есть» — значит позиция не попадает в ветку «задача текущего
-                // месяца». У «По запросу» дат при этом ноль, и это ровно то, что нужно:
-                // такая задача заводится руками из каталога, сама не появляется.
-                $hasSchedule = !empty($resolved['periodicity']);
-                $kind = $resolved ? Service::kindForPeriodicity($resolved['periodicity']) : null;
-
-                // Экземпляры задачи: [year, month, dueDateString|null, dueDay|null, Carbon|null]
-                // Своя граница позиции: БП, добавленный в смету в середине месяца,
-                // начинает работать со следующего — иначе он тут же выдал бы просрочку
-                // за срок, который в этом месяце уже прошёл. У позиций, заведённых до
-                // появления границы, и у разовых доп. услуг она пуста.
-                $itemFloor = $lookbackStart;
-                if ($addedFrom = $item->tasksStartFrom()) {
-                    $itemFloor = $addedFrom->gt($itemFloor) ? $addedFrom : $itemFloor;
-                }
-
-                // Верхняя граница позиции: БП у клиента закончился (сменился режим
-                // налогообложения, отказались от услуги). Новых задач после неё нет,
-                // а всё, что было до, остаётся на месте — и выполненное, и просроченное.
-                $itemCeiling = $clientHorizon;
-                if ($closedAt = $item->tasksEndAt()) {
-                    $itemCeiling = $closedAt->lt($itemCeiling) ? $closedAt : $itemCeiling;
-                }
-
-                $occurrences = [];
-                if ($hasSchedule) {
-                    // Окно клиента пересекаем с рабочим периодом самого БП: у архивного
-                    // он закрыт концом месяца архивации, у вернувшегося — открыт началом
-                    // месяца после возврата. У действующих БП обе границы пусты.
-                    [$bpFrom, $bpTo] = $service->workPeriod();
-                    $itemStart = $bpFrom && $bpFrom->gt($itemFloor) ? $bpFrom : $itemFloor;
-                    $itemEnd   = $bpTo && $bpTo->lt($itemCeiling) ? $bpTo : $itemCeiling;
-
-                    foreach ($itemEnd->lt($itemStart) ? [] : $service->dueDatesForClient($override, $itemStart, $itemEnd) as $due) {
-                        $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due];
-                    }
-                } elseif ($curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
-                    // Позиции без расписания — задача текущего месяца. В холостой месяц
-                    // (смета только что заведена) их тоже не показываем.
-                    $dueDay = $item->due_day ? min((int) $item->due_day, $curStart->daysInMonth) : null;
-                    $dueObj = $dueDay ? $curStart->day($dueDay) : null;
-                    $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj];
-                }
-
-                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj]) {
-                    // Слот: для weekly различаем вхождения по дате; для остальных — помесячно (пусто).
-                    $slot    = $kind === 'weekly' ? $dueDateStr : null;
-                    $slotKey = $slot ? '-' . $slot : '';
-
-                    // Задача бухгалтера: в набор для главбуха попадает только то, что сейчас
-                    // «у бухгалтера» — не начатое, в работе, на паузе или на доработке.
-                    // Выполненные — этап 2 (вкладка «Выполненные»), review уже в основном списке.
-                    if ($isTeam) {
-                        $tLog    = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $effectiveAssignee);
-                        $tStatus = $tLog?->status ?? 'pending';
-                        // Кто реально делает: исполнитель лога, если он уже заведён (после
-                        // переназначения прошлый период мог остаться за прежним бухгалтером).
-                        $tDoer   = (int) ($tLog?->employee_id ?? $effectiveAssignee);
-                        if (!in_array($tStatus, ['pending', 'running', 'paused', 'rework'], true)) {
-                            continue;
-                        }
-                        if ($wy * 12 + $wm > $curMonthIdx) {
-                            continue; // будущие месяцы скрываем, как и в основном списке
-                        }
-                        $teamTasks[] = [
-                            'uid'              => 'team_' . $item->id . '_' . $wy . '_' . $wm . ($slot ? '_' . $slot : ''),
-                            'type'             => 'planned',
-                            'client_id'        => $client->id,
-                            'client_name'      => $client->name,
-                            'year'             => $wy,
-                            'month'            => $wm,
-                            'name'             => $item->name,
-                            'branch_label'     => $item->branch_label,
-                            'periodicity'      => $item->periodicity,
-                            'reporting_period' => Service::reportingPeriodLabel($kind, $dueObj, $today->year),
-                            'due_date'         => $dueDateStr,
-                            'status'           => $tStatus,
-                            'doer_id'          => $tDoer,
-                            'doer_name'        => $employeeNames->get($tDoer),
-                            'employee_comment' => $tLog?->employee_comment,
-                        ];
-                        continue;
-                    }
-
-                    $log = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $employee->id);
-                    $status = $log?->status ?? 'pending';
-
-                    // Фильтр видимости в активном списке:
-                    if ($status === 'completed') {
-                        // Выполненные скрыты из списка (visibleTasks), но остаются в наборе —
-                        // чтобы считаться в прогрессе месяца и в «Все компании», если закрыты
-                        // в ТЕКУЩЕМ месяце. Закрытые в прошлых месяцах из набора уходят.
-                        $completedThisMonth = $log?->completed_at
-                            && $log->completed_at->year === $year && $log->completed_at->month === $month;
-                        if (!$completedThisMonth) {
-                            continue;
-                        }
-                    } elseif ($wy * 12 + $wm > $curMonthIdx) {
-                        // показываем только текущий месяц и все просроченные (прошлые месяцы);
-                        // будущие месяцы скрываем, чтобы не засорять список
-                        continue;
-                    }
-                    // позиции без даты (ручные без срока) — показываем как текущую задачу
-
-                    $tasks[] = [
-                        'uid'             => 'planned_' . $item->id . '_' . $wy . '_' . $wm . ($slot ? '_' . $slot : ''),
-                        'type'            => 'planned',
-                        'item_id'         => $item->id,
-                        'slot'            => $slot, // weekly → дата вхождения, иначе null (передаётся при создании лога)
-                        'client_id'       => $client->id,
-                        'client_name'     => $client->name,
-                        'year'            => $wy,
-                        'month'           => $wm,
-                        'log_id'          => $log?->id,
-                        'name'            => $item->name,
-                        'branch_label'    => $item->branch_label,
-                        'service_group'   => $service?->service_group, // для сортировки чеклиста по группе
-                        'cost'            => (float) $item->total,
-                        'periodicity'     => $item->periodicity,
-                        'reporting_period' => Service::reportingPeriodLabel($kind, $dueObj, $today->year),
-                        'due_day'         => $dueDay,
-                        'due_date'        => $dueDateStr,
-                        'comment'         => $service?->comment,
-                        'description'     => $service?->description,
-                        'status'          => $log?->status ?? 'pending',
-                        'elapsed_seconds' => $this->calcElapsed($log),
-                        // Кто работал над задачей до меня (запись «Передана»): строка «До вас» в карточке.
-                        'handed_before'   => $this->handedBefore($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $employeeNames),
-                        'review_comment'  => $log?->review_comment,
-                        'employee_comment' => $log?->employee_comment,
-                        'quantity'         => (int) $item->quantity,
-                        'allows_quantity'  => (bool) ($service?->allows_quantity),
-                        'actual_quantity'  => $log?->actual_quantity,
-                        'requires_document' => (bool) ($service?->requires_document),
-                        // Эталонный БП: к его задачам принимаем только машиночитаемые форматы,
-                        // и выбор файла сразу сужаем — иначе человек узнает об отказе после загрузки.
-                        'autoaudit' => (bool) ($service?->reference_id),
-                        'documents'        => $log ? $this->docs($log) : [],
-                        'force_closed'        => (bool) ($log?->force_closed),
-                        'force_close_comment' => $log?->forceCloseNote(),
-                        'children'        => $item->children->map(function ($child) use ($logs, $wy, $wm, $slotKey, $slot, $employee) {
-                            $childLog = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $child->id . $slotKey), $employee->id);
-
-                            return [
-                                'id'                 => $child->id,
-                                'log_id'             => $childLog?->id,
-                                'name'               => $child->name,
-                                'status'             => $childLog?->status ?? 'pending',
-                                'review_comment'     => $childLog?->review_comment,
-                                'quantity'           => (int) $child->quantity,
-                                'allows_quantity'    => (bool) ($child->service?->allows_quantity),
-                                'actual_quantity'    => $childLog?->actual_quantity,
-                                'requires_document'  => (bool) ($child->service?->requires_document),
-                                'documents'          => $childLog ? $this->docs($childLog) : [],
-                            ];
-                        })->values(),
-                    ];
-                }
-            }
-        }
+        // Задачи бухгалтеров по моим клиентам грузятся по тумблеру (teamTab). Здесь только
+        // ответ, показывать ли тумблер: на моих клиентах есть БП другого исполнителя или
+        // незакрытое внеплановое бухгалтера. Сами строки считать дорого: у главбуха на
+        // всю фирму это треть времени страницы, а тумблер включают не каждый раз.
+        $hasTeam = $this->hasTeam($employee, $clients, $myClientIds);
 
         // Внеплановые задачи показываем ВСЕ независимо от месяца (ручные поручения, не в смете):
         // невыполненные висят, пока не закроют; выполненные — только в день закрытия.
@@ -548,47 +293,6 @@ class BuhTasksController extends Controller
                 'children'        => $adhoc->checklistForView(),
             ];
         }
-
-        // Внеплановые задачи команды: в тот же набор для главбуха, по моим клиентам,
-        // кто бы ни делал. Задачи бухгалтера по чужим клиентам и без клиента сюда не идут.
-        if ($myClientIds->isNotEmpty()) {
-            $teamAdhocs = BuhAdhocTask::where('employee_id', '!=', $employee->id)
-                ->where($teamScope)
-                ->whereIn('status', ['pending', 'running', 'paused', 'rework'])
-                ->with('client:id,name')
-                ->get();
-            foreach ($teamAdhocs as $a) {
-                $adhocDate = $a->due_day
-                    ? CarbonImmutable::create($a->year, $a->month, min((int) $a->due_day, CarbonImmutable::create($a->year, $a->month, 1)->daysInMonth))
-                    : null;
-                $teamTasks[] = [
-                    'uid'              => 'team_adhoc_' . $a->id,
-                    'type'             => 'adhoc',
-                    'is_custom'        => true,
-                    'client_id'        => $a->client_id,
-                    'client_name'      => $a->client?->name,
-                    'year'             => $a->year,
-                    'month'            => $a->month,
-                    'name'             => $a->name,
-                    'branch_label'     => null,
-                    'periodicity'      => null,
-                    'reporting_period' => null,
-                    'due_date'         => $adhocDate?->toDateString(),
-                    'status'           => $a->status,
-                    'doer_id'          => $a->employee_id,
-                    'doer_name'        => $employeeNames->get($a->employee_id),
-                    'employee_comment' => $a->employee_comment,
-                ];
-            }
-        }
-
-        // Бухгалтеры для фильтра вкладки (только те, у кого сейчас есть задачи)
-        $teamMembers = collect($teamTasks)
-            ->map(fn ($t) => ['id' => $t['doer_id'], 'name' => $t['doer_name']])
-            ->unique('id')
-            ->sortBy('name')
-            ->values()
-            ->toArray();
 
         // === Проверка главбуха (шаг 7.1): задачи на проверке от бухгалтеров МОИХ клиентов ===
         // Главбух (клиент, где он responsible_employee_id) видит в своём же списке задачи в статусе
@@ -703,166 +407,6 @@ class BuhTasksController extends Controller
             ];
         }
 
-        // Вкладка «Выполненные» — история за последние 90 дней (read-only): плановые + внеплановые.
-        // Только корневые логи: подпункт — не самостоятельная задача, а галочка внутри своей
-        // (то же правило, что в ClientTaskHistory). Иначе каждая отмеченная галочка вставала
-        // во «Выполненных» отдельной строкой рядом со своим же БП.
-        $completedPlanned = BuhTaskLog::where('employee_id', $employee->id)
-            ->where('status', 'completed')
-            ->whereNotNull('completed_at')
-            ->where('completed_at', '>=', $historyFrom)
-            ->whereHas('estimateItem', fn ($q) => $q->whereNull('parent_id'))
-            ->with(['estimateItem.service', 'estimateItem.children.service', 'client:id,name', 'documents'])
-            ->get()
-            ->map(fn ($l) => $this->completedPlannedRow($l, $logs, $today));
-
-        // Передал задачу другому, успев начать: строка во «Выполненных» с пометкой, кому.
-        // Без неё работа прежнего исполнителя пропадала без следа. Дата строки — дата передачи.
-        $handedPlanned = BuhTaskLog::where('employee_id', $employee->id)
-            ->where('status', BuhTaskLog::STATUS_HANDED)
-            ->where('handed_at', '>=', $historyFrom)
-            ->whereHas('estimateItem', fn ($q) => $q->whereNull('parent_id'))
-            ->with(['estimateItem.service', 'estimateItem.children.service', 'client:id,name', 'documents'])
-            ->get()
-            ->map(fn ($l) => [
-                'id'             => 'handed_' . $l->id,
-                'completed_at'   => $l->handed_at->toIso8601String(),
-                'handed_to_name' => $employeeNames->get($l->handed_to_id) ?? 'другому сотруднику',
-                'comment_url'    => null, // задача уже не его: заметку не правит
-            ] + $this->completedPlannedRow($l, $logs, $today));
-        $completedAdhoc = BuhAdhocTask::where('employee_id', $employee->id)
-            ->where('status', 'completed')
-            ->whereNotNull('completed_at')
-            ->where('completed_at', '>=', $historyFrom)
-            ->with('client:id,name', 'documents')
-            ->get()
-            ->map(fn ($a) => [
-                'id'           => 'adhoc_' . $a->id,
-                'type'         => 'adhoc',
-                'name'         => $a->name,
-                'client_id'    => $a->client_id, // фильтр вкладки «Выполненные»
-                'client_name'  => $a->client?->name ?? '—',
-                'completed_at' => $a->completed_at->toIso8601String(),
-                'employee_comment' => $a->employee_comment,
-                'comment_url'      => route('buhtasks.adhoc.comment', $a->id),
-                'elapsed_seconds'   => $this->calcElapsed($a),
-                'description'       => $a->description,
-                'comment'          => null,
-                'periodicity'      => null,
-                // У внеплановых отчётного периода нет — в колонке прочерк
-                'reporting_period' => null,
-                'due_date'         => null,
-                'allows_quantity'  => false,
-                'quantity'         => 1,
-                'actual_quantity'  => null,
-                'requires_document' => false,
-                'documents'        => $this->docs($a),
-                'clarification'    => $a->clarification,
-                'children'         => $a->checklistForView(),
-            ]);
-        // Выполненные задачи бухгалтеров по моим клиентам (этап 2): попадают в ту же вкладку
-        // «Выполненные» главбуха с пометкой исполнителя (doer_name). Заметка бухгалтера
-        // видна, но не редактируется (comment_url = null — чужая заметка).
-        $teamCompletedPlanned = collect();
-        $teamCompletedAdhoc   = collect();
-        if ($myClientIds->isNotEmpty()) {
-            $teamCompletedPlanned = BuhTaskLog::where('employee_id', '!=', $employee->id)
-                ->where($teamScope)
-                ->where('status', 'completed')
-                ->whereNotNull('completed_at')
-                ->where('completed_at', '>=', $historyFrom)
-                ->whereHas('estimateItem', fn ($q) => $q->whereNull('parent_id')) // подпункты — внутри своей задачи
-                ->with(['estimateItem.service', 'estimateItem.children.service', 'client:id,name', 'documents'])
-                ->get()
-                ->map(function ($l) use ($logs, $employeeNames, $today) {
-                    $item    = $l->estimateItem;
-                    $service = $item?->service;
-
-                    return [
-                        'id'           => 'team_log_' . $l->id,
-                        'type'         => 'planned',
-                        'doer_id'      => $l->employee_id, // фильтр «исполнитель» во «Выполненных»
-                        'doer_name'    => $employeeNames->get($l->employee_id),
-                        'name'         => $item?->name ?? '—',
-                        'branch_label' => $item?->branch_label,
-                        'client_id'    => $l->client_id,
-                        'client_name'  => $l->client?->name ?? '—',
-                        'completed_at' => $l->completed_at->toIso8601String(),
-                        'employee_comment' => $l->employee_comment,
-                        'comment_url'      => null,
-                        'elapsed_seconds'   => $this->calcElapsed($l),
-                        'description'       => $service?->description,
-                        'comment'          => $service?->comment,
-                        'periodicity'      => $item?->periodicity,
-                        'reporting_period' => $this->reportingPeriodForLog($l, $item, $today->year),
-                        'due_date'         => $l->due_date?->toDateString(),
-                        'allows_quantity'  => (bool) ($service?->allows_quantity),
-                        'quantity'         => (int) ($item?->quantity ?? 0),
-                        'actual_quantity'  => $l->actual_quantity,
-                        'requires_document' => (bool) ($service?->requires_document),
-                        // Эталонный БП: к его задачам принимаем только машиночитаемые форматы,
-                        // и выбор файла сразу сужаем — иначе человек узнает об отказе после загрузки.
-                        'autoaudit' => (bool) ($service?->reference_id),
-                        'documents'        => $this->docs($l),
-                        'force_closed'        => (bool) $l->force_closed,
-                        'force_close_comment' => $l->forceCloseNote(),
-                        'children'         => ($item?->children ?? collect())->map(function ($child) use ($logs, $l) {
-                            $cSlotKey = $l->due_date ? '-' . $l->due_date->toDateString() : '';
-                            $childLog = $this->logForEmployee($logs->get($l->year . '-' . $l->month . '-' . $child->id . $cSlotKey), $l->employee_id);
-                            $cs = $child->service;
-
-                            return [
-                                'id'                => $child->id,
-                                'name'              => $child->name,
-                                'status'            => $childLog?->status ?? 'pending',
-                                'allows_quantity'   => (bool) ($cs?->allows_quantity),
-                                'quantity'          => (int) $child->quantity,
-                                'actual_quantity'   => $childLog?->actual_quantity,
-                                'requires_document' => (bool) ($cs?->requires_document),
-                                'documents'         => $childLog ? $this->docs($childLog) : [],
-                            ];
-                        })->values()->toArray(),
-                    ];
-                });
-
-            $teamCompletedAdhoc = BuhAdhocTask::where('employee_id', '!=', $employee->id)
-                ->where($teamScope)
-                ->where('status', 'completed')
-                ->whereNotNull('completed_at')
-                ->where('completed_at', '>=', $historyFrom)
-                ->with('client:id,name', 'documents')
-                ->get()
-                ->map(fn ($a) => [
-                    'id'           => 'team_adhoc_' . $a->id,
-                    'type'         => 'adhoc',
-                    'doer_id'      => $a->employee_id, // фильтр «исполнитель» во «Выполненных»
-                    'doer_name'    => $employeeNames->get($a->employee_id),
-                    'name'         => $a->name,
-                    'client_id'    => $a->client_id,
-                    'client_name'  => $a->client?->name ?? '—',
-                    'completed_at' => $a->completed_at->toIso8601String(),
-                    'employee_comment' => $a->employee_comment,
-                    'comment_url'      => null,
-                    'elapsed_seconds'   => $this->calcElapsed($a),
-                    'description'       => $a->description,
-                    'comment'          => null,
-                    'periodicity'      => null,
-                    // У внеплановых отчётного периода нет — в колонке прочерк
-                    'reporting_period' => null,
-                    'due_date'         => null,
-                    'allows_quantity'  => false,
-                    'quantity'         => 1,
-                    'actual_quantity'  => null,
-                    'requires_document' => false,
-                    'documents'        => $this->docs($a),
-                    'clarification'    => $a->clarification,
-                    'children'         => $a->checklistForView(),
-                ]);
-        }
-
-        $completed = $completedPlanned->concat($handedPlanned)->concat($completedAdhoc)
-            ->concat($teamCompletedPlanned)->concat($teamCompletedAdhoc)
-            ->sortByDesc('completed_at')->values()->toArray();
 
         // «Сроки по клиентам» — уведомление (только чтение): просроченные и сегодняшние
         // НЕвыполненные задачи из того же списка $tasks, что и таблица. Завершать отсюда нельзя.
@@ -956,7 +500,522 @@ class BuhTasksController extends Controller
             $auditQuestions = [];
         }
 
-        return view('buhtasks.index', compact('year', 'month', 'employee', 'tasks', 'allClients', 'employeeClients', 'reminders', 'reminderCounts', 'completed', 'completedDays', 'employees', 'catalog', 'teamTasks', 'teamMembers', 'assignedTasks', 'assignedAlertCount', 'assignedDoneDays', 'auditQuestions'));
+        return view('buhtasks.index', compact('year', 'month', 'employee', 'tasks', 'allClients', 'employeeClients', 'reminders', 'reminderCounts', 'completedDays', 'employees', 'catalog', 'hasTeam', 'assignedTasks', 'assignedAlertCount', 'assignedDoneDays', 'auditQuestions'));
+    }
+
+    /**
+     * Задачи бухгалтеров по моим клиентам: строки для тумблера «Задачи бухгалтеров».
+     * Отдельным запросом, а не вместе со страницей: у главбуха на всю фирму это треть
+     * времени страницы, а тумблер включают не каждый раз. Только то, что сейчас «у
+     * бухгалтера»: не начато, в работе, на паузе, на доработке. Сданное на проверку уже
+     * в моём списке, выполненное во вкладке «Выполненные».
+     */
+    public function teamTab(): JsonResponse
+    {
+        $employee    = auth('employee')->user();
+        $myClientIds = Client::where('responsible_employee_id', $employee->id)->pluck('id');
+
+        if ($myClientIds->isEmpty()) {
+            return response()->json(['teamTasks' => [], 'teamMembers' => []]);
+        }
+
+        $today         = CarbonImmutable::now()->startOfDay();
+        $teamScope     = fn ($q) => $q->whereIn('client_id', $myClientIds);
+        $employeeNames = Employee::pluck('full_name', 'id');
+
+        // Строкам бухгалтеров документы не нужны: по чужой задаче видна только стадия.
+        $clients = $this->estimateClients(fn ($q) => $q->whereIn('id', $myClientIds));
+        $logs    = $this->slotLogs($teamScope, $today, withDocuments: false);
+        $rows    = $this->plannedRows($employee, $clients, $logs, $this->estimateServices($clients), $employeeNames, $today, true);
+
+        // Внеплановые задачи команды: в тот же набор для главбуха, по моим клиентам,
+        // кто бы ни делал. Задачи бухгалтера по чужим клиентам и без клиента сюда не идут.
+        if ($myClientIds->isNotEmpty()) {
+            $teamAdhocs = BuhAdhocTask::where('employee_id', '!=', $employee->id)
+                ->where($teamScope)
+                ->whereIn('status', ['pending', 'running', 'paused', 'rework'])
+                ->with('client:id,name')
+                ->get();
+            foreach ($teamAdhocs as $a) {
+                $adhocDate = $a->due_day
+                    ? CarbonImmutable::create($a->year, $a->month, min((int) $a->due_day, CarbonImmutable::create($a->year, $a->month, 1)->daysInMonth))
+                    : null;
+                $rows[] = [
+                    'uid'              => 'team_adhoc_' . $a->id,
+                    'type'             => 'adhoc',
+                    'is_custom'        => true,
+                    'client_id'        => $a->client_id,
+                    'client_name'      => $a->client?->name,
+                    'year'             => $a->year,
+                    'month'            => $a->month,
+                    'name'             => $a->name,
+                    'branch_label'     => null,
+                    'periodicity'      => null,
+                    'reporting_period' => null,
+                    'due_date'         => $adhocDate?->toDateString(),
+                    'status'           => $a->status,
+                    'doer_id'          => $a->employee_id,
+                    'doer_name'        => $employeeNames->get($a->employee_id),
+                    'employee_comment' => $a->employee_comment,
+                ];
+            }
+        }
+
+        // Бухгалтеры для воронки «Исполнитель» (только те, у кого сейчас есть задачи)
+        $teamMembers = collect($rows)
+            ->map(fn ($t) => ['id' => $t['doer_id'], 'name' => $t['doer_name']])
+            ->unique('id')
+            ->sortBy('name')
+            ->values()
+            ->toArray();
+
+        return response()->json(['teamTasks' => $rows, 'teamMembers' => $teamMembers]);
+    }
+
+    /**
+     * Вкладка «Выполненные»: история за COMPLETED_HISTORY_DAYS дней, только чтение.
+     * Грузится при открытии вкладки: это треть времени страницы и половина её веса,
+     * а заходят сюда не каждый раз.
+     *
+     * Только корневые логи: подпункт — не самостоятельная задача, а галочка внутри своей
+     * (то же правило, что в ClientTaskHistory). Иначе каждая отмеченная галочка вставала
+     * во «Выполненных» отдельной строкой рядом со своим же БП.
+     */
+    public function completedTab(): JsonResponse
+    {
+        $employee      = auth('employee')->user();
+        $today         = CarbonImmutable::now()->startOfDay();
+        $historyFrom   = $today->subDays(self::COMPLETED_HISTORY_DAYS)->startOfDay();
+        $myClientIds   = Client::where('responsible_employee_id', $employee->id)->pluck('id');
+        $employeeNames = Employee::pluck('full_name', 'id');
+
+        $rootLogs = fn ($q) => $q
+            ->whereHas('estimateItem', fn ($i) => $i->whereNull('parent_id'))
+            ->with(['estimateItem.service', 'estimateItem.children.service', 'client:id,name', 'documents']);
+
+        $ownPlanned = BuhTaskLog::where('employee_id', $employee->id)
+            ->where('status', 'completed')
+            ->whereNotNull('completed_at')
+            ->where('completed_at', '>=', $historyFrom)
+            ->tap($rootLogs)
+            ->get();
+
+        // Передал задачу другому, успев начать: строка во «Выполненных» с пометкой, кому.
+        // Без неё работа прежнего исполнителя пропадала без следа. Дата строки — дата передачи.
+        $handedPlanned = BuhTaskLog::where('employee_id', $employee->id)
+            ->where('status', BuhTaskLog::STATUS_HANDED)
+            ->where('handed_at', '>=', $historyFrom)
+            ->tap($rootLogs)
+            ->get();
+
+        // Выполненные задачи бухгалтеров по моим клиентам: с пометкой исполнителя (doer_name).
+        // Заметка бухгалтера видна, но не редактируется (comment_url = null — чужая заметка).
+        $teamPlanned = $myClientIds->isEmpty() ? collect() : BuhTaskLog::where('employee_id', '!=', $employee->id)
+            ->whereIn('client_id', $myClientIds)
+            ->where('status', 'completed')
+            ->whereNotNull('completed_at')
+            ->where('completed_at', '>=', $historyFrom)
+            ->tap($rootLogs)
+            ->get();
+
+        // Подпункты строк: их отметки лежат отдельными логами того же периода.
+        $childLogs = $this->childSlotLogs($ownPlanned->concat($handedPlanned)->concat($teamPlanned));
+
+        $adhocRow = fn (BuhAdhocTask $a) => [
+            'type'         => 'adhoc',
+            'name'         => $a->name,
+            'client_id'    => $a->client_id, // фильтр вкладки «Выполненные»
+            'client_name'  => $a->client?->name ?? '—',
+            'completed_at' => $a->completed_at->toIso8601String(),
+            'employee_comment' => $a->employee_comment,
+            'elapsed_seconds'   => $this->calcElapsed($a),
+            'description'       => $a->description,
+            'comment'          => null,
+            'periodicity'      => null,
+            // У внеплановых отчётного периода нет — в колонке прочерк
+            'reporting_period' => null,
+            'due_date'         => null,
+            'allows_quantity'  => false,
+            'quantity'         => 1,
+            'actual_quantity'  => null,
+            'requires_document' => false,
+            'documents'        => $this->docs($a),
+            'clarification'    => $a->clarification,
+            'children'         => $a->checklistForView(),
+        ];
+
+        $doneAdhoc = fn () => BuhAdhocTask::where('status', 'completed')
+            ->whereNotNull('completed_at')
+            ->where('completed_at', '>=', $historyFrom)
+            ->with('client:id,name', 'documents');
+
+        $ownAdhoc  = $doneAdhoc()->where('employee_id', $employee->id)->get();
+        $teamAdhoc = $myClientIds->isEmpty() ? collect() : $doneAdhoc()
+            ->where('employee_id', '!=', $employee->id)
+            ->whereIn('client_id', $myClientIds)
+            ->get();
+
+        $completed = $ownPlanned->map(fn ($l) => $this->completedPlannedRow($l, $childLogs, $today))
+            ->concat($handedPlanned->map(fn ($l) => [
+                'id'             => 'handed_' . $l->id,
+                'completed_at'   => $l->handed_at->toIso8601String(),
+                'handed_to_name' => $employeeNames->get($l->handed_to_id) ?? 'другому сотруднику',
+                'comment_url'    => null, // задача уже не его: заметку не правит
+            ] + $this->completedPlannedRow($l, $childLogs, $today)))
+            ->concat($ownAdhoc->map(fn ($a) => [
+                'id'          => 'adhoc_' . $a->id,
+                'comment_url' => route('buhtasks.adhoc.comment', $a->id),
+            ] + $adhocRow($a)))
+            ->concat($teamPlanned->map(fn ($l) => [
+                'id'          => 'team_log_' . $l->id,
+                'doer_id'     => $l->employee_id, // фильтр «исполнитель» во «Выполненных»
+                'doer_name'   => $employeeNames->get($l->employee_id),
+                'comment_url' => null,
+            ] + $this->completedPlannedRow($l, $childLogs, $today)))
+            ->concat($teamAdhoc->map(fn ($a) => [
+                'id'          => 'team_adhoc_' . $a->id,
+                'doer_id'     => $a->employee_id,
+                'doer_name'   => $employeeNames->get($a->employee_id),
+                'comment_url' => null,
+            ] + $adhocRow($a)))
+            ->sortByDesc('completed_at')->values()->toArray();
+
+        return response()->json(['completed' => $completed]);
+    }
+
+    /**
+     * Клиенты со сметой (одна на клиента) и всем, что нужно обходу сметы в plannedRows.
+     * $scope сужает, чьи клиенты: свои для страницы, мои компании для тумблера бухгалтеров.
+     */
+    private function estimateClients(callable $scope): Collection
+    {
+        return Client::query()
+            ->where($scope)
+            ->with([
+                'clientStatus',
+                'serviceSchedules',
+                'estimates' => fn($q) => $q
+                    ->with(['rootItems' => fn($q) => $q
+                        ->whereNull('parent_id')
+                        ->with('children.service')
+                        ->orderBy('sort_order'),
+                    ]),
+            ])
+            ->whereHas('estimates', fn($q) => $q
+                ->whereHas('rootItems', fn($q2) => $q2->whereNull('parent_id')))
+            ->orderBy('name')
+            ->get();
+    }
+
+    /** БП позиций смет: нужны их методы расписания. Одним запросом на всех клиентов. */
+    private function estimateServices(Collection $clients): Collection
+    {
+        $serviceIds = $clients
+            ->flatMap(fn ($c) => $c->estimates->first()?->rootItems ?? collect())
+            ->pluck('service_id')->filter()->unique()->values();
+
+        return $serviceIds->isNotEmpty()
+            ? Service::whereIn('id', $serviceIds)->get()->keyBy('id')
+            : collect();
+    }
+
+    /**
+     * Логи плановых задач, ключ — «слот»: year-month-item + дата для weekly (due_date),
+     * иначе пусто. Так weekly-вхождения в одном месяце различаются, а помесячные логи
+     * (due_date = NULL) матчатся помесячно. Ограничиваем годом окна просрочки (6 месяцев
+     * назад): старые логи всё равно не запрашиваются.
+     */
+    private function slotLogs(callable $scope, CarbonImmutable $today, bool $withDocuments = true): Collection
+    {
+        return BuhTaskLog::where($scope)
+            ->where('year', '>=', $today->subMonths(6)->year)
+            ->when($withDocuments, fn ($q) => $q->with('documents'))
+            ->get()
+            ->groupBy(fn ($l) => self::slotKey($l));
+    }
+
+    /** Логи подпунктов к строкам «Выполненных», по слотам, как в slotLogs. */
+    private function childSlotLogs(Collection $parents): Collection
+    {
+        $childIds = $parents
+            ->flatMap(fn (BuhTaskLog $l) => $l->estimateItem?->children->pluck('id') ?? [])
+            ->unique()->values();
+
+        if ($childIds->isEmpty()) {
+            return collect();
+        }
+
+        return BuhTaskLog::whereIn('estimate_item_id', $childIds)
+            ->whereIn('year', $parents->pluck('year')->unique()->values())
+            ->with('documents')
+            ->get()
+            ->groupBy(fn ($l) => self::slotKey($l));
+    }
+
+    private static function slotKey(BuhTaskLog $l): string
+    {
+        return $l->year . '-' . $l->month . '-' . $l->estimate_item_id
+            . ($l->due_date ? '-' . $l->due_date->toDateString() : '');
+    }
+
+    /**
+     * Показывать ли тумблер «Задачи бухгалтеров»: на моих клиентах есть БП другого
+     * исполнителя или незакрытое внеплановое бухгалтера. Без подсчёта строк, это дёшево.
+     * Задач в работе может и не оказаться (всё сдано), тогда тумблер сам спрячется,
+     * загрузив пустой набор.
+     */
+    private function hasTeam(Employee $employee, Collection $clients, Collection $myClientIds): bool
+    {
+        if ($myClientIds->isEmpty()) {
+            return false;
+        }
+
+        $teamItem = $clients->contains(fn (Client $c) => (int) $c->responsible_employee_id === $employee->id
+            && ($c->estimates->first()?->rootItems ?? collect())
+                ->contains(fn (EstimateItem $i) => $i->assignee_id && (int) $i->assignee_id !== $employee->id));
+
+        return $teamItem || BuhAdhocTask::where('employee_id', '!=', $employee->id)
+            ->whereIn('client_id', $myClientIds)
+            ->whereIn('status', ['pending', 'running', 'paused', 'rework'])
+            ->exists();
+    }
+
+    /**
+     * Плановые задачи из сметы: реальные даты срока от старта обслуживания клиента до +30
+     * дней. $team = false: мои строки основного списка; true: задачи бухгалтеров по моим
+     * клиентам (исполнитель позиции не я, ответственный клиента я).
+     *
+     * Правила активного списка:
+     *  - просроченные невыполненные — показываем ВСЕ, пока не закроют;
+     *  - предстоящие — на 30 дней вперёд от сегодня;
+     *  - выполненные — только в день закрытия (сегодня), дальше уходят во вкладку «Выполненные».
+     */
+    private function plannedRows(Employee $employee, Collection $clients, Collection $logs, Collection $services, Collection $employeeNames, CarbonImmutable $today, bool $team): array
+    {
+        $horizonEnd    = $today->addDays(30)->endOfDay();
+        $curStart      = $today->startOfMonth();
+        $year          = $curStart->year;
+        $month         = $curStart->month;
+        $curMonthIdx   = $year * 12 + $month; // для отсечения будущих месяцев в списке
+        $backlogCutoff = CarbonImmutable::parse(self::BACKLOG_CUTOFF)->startOfDay(); // просрочку раньше июля 2026 не показываем
+
+        $rows = [];
+        foreach ($clients as $client) {
+            $estimate = $client->estimates->first();
+            $items = $estimate?->rootItems ?? collect();
+            $overrides = $client->serviceSchedules->keyBy('service_id');
+
+            // Просрочку показываем только за последние 6 месяцев (единая логика с воркером напоминаний),
+            // но не раньше старта обслуживания клиента, не раньше отсечки backlog (июль 2026)
+            // и не раньше начала генерации по смете (месяц её создания — холостой).
+            $lookbackStart = $today->subMonths(6);
+            if ($backlogCutoff->gt($lookbackStart)) {
+                $lookbackStart = $backlogCutoff;
+            }
+            if ($client->service_start_date) {
+                $serviceStart = CarbonImmutable::parse($client->service_start_date)->startOfDay();
+                if ($serviceStart->gt($lookbackStart)) {
+                    $lookbackStart = $serviceStart;
+                }
+            }
+            if ($estimate && $estimate->tasksStartFrom()->gt($lookbackStart)) {
+                $lookbackStart = $estimate->tasksStartFrom();
+            }
+            // Клиент вернулся в работу после перерыва: задачи считаем с даты возврата.
+            // За месяцы, когда его не обслуживали, на экране не должно быть ничего.
+            if ($resumedFrom = $client->tasksStartFrom()) {
+                if ($resumedFrom->gt($lookbackStart)) {
+                    $lookbackStart = $resumedFrom;
+                }
+            }
+
+            // Верхняя граница — конец обслуживания, если он назначен. У действующих
+            // клиентов дата пуста, и окно остаётся прежним.
+            $clientHorizon = $horizonEnd;
+            if ($serviceEnd = $client->serviceEndsAt()) {
+                if ($serviceEnd->lt($clientHorizon)) {
+                    $clientHorizon = $serviceEnd;
+                }
+            }
+
+            foreach ($items as $item) {
+                // Исполнитель позиции: assignee_id, при пустом — ответственный клиента.
+                // Свои БП идут в основной список; в набор «задачи бухгалтеров» идут БП моих
+                // клиентов, кто бы их ни делал.
+                $effectiveAssignee = (int) ($item->assignee_id ?? $client->responsible_employee_id);
+                $isMine = $effectiveAssignee === $employee->id;
+                $isTeam = !$isMine && $effectiveAssignee !== 0
+                    && (int) $client->responsible_employee_id === $employee->id;
+                // Свои строки и строки бухгалтеров считаются разными запросами страницы.
+                if ($team ? !$isTeam : !$isMine) {
+                    continue;
+                }
+
+                $service  = $item->service_id ? $services->get($item->service_id) : null;
+                $override = $service ? $overrides->get($item->service_id) : null;
+                $resolved = $service ? $service->resolveForClient($override) : null;
+                // «Расписание есть» — значит позиция не попадает в ветку «задача текущего
+                // месяца». У «По запросу» дат при этом ноль, и это ровно то, что нужно:
+                // такая задача заводится руками из каталога, сама не появляется.
+                $hasSchedule = !empty($resolved['periodicity']);
+                $kind = $resolved ? Service::kindForPeriodicity($resolved['periodicity']) : null;
+
+                // Экземпляры задачи: [year, month, dueDateString|null, dueDay|null, Carbon|null]
+                // Своя граница позиции: БП, добавленный в смету в середине месяца,
+                // начинает работать со следующего — иначе он тут же выдал бы просрочку
+                // за срок, который в этом месяце уже прошёл. У позиций, заведённых до
+                // появления границы, и у разовых доп. услуг она пуста.
+                $itemFloor = $lookbackStart;
+                if ($addedFrom = $item->tasksStartFrom()) {
+                    $itemFloor = $addedFrom->gt($itemFloor) ? $addedFrom : $itemFloor;
+                }
+
+                // Верхняя граница позиции: БП у клиента закончился (сменился режим
+                // налогообложения, отказались от услуги). Новых задач после неё нет,
+                // а всё, что было до, остаётся на месте — и выполненное, и просроченное.
+                $itemCeiling = $clientHorizon;
+                if ($closedAt = $item->tasksEndAt()) {
+                    $itemCeiling = $closedAt->lt($itemCeiling) ? $closedAt : $itemCeiling;
+                }
+
+                $occurrences = [];
+                if ($hasSchedule) {
+                    // Окно клиента пересекаем с рабочим периодом самого БП: у архивного
+                    // он закрыт концом месяца архивации, у вернувшегося — открыт началом
+                    // месяца после возврата. У действующих БП обе границы пусты.
+                    [$bpFrom, $bpTo] = $service->workPeriod();
+                    $itemStart = $bpFrom && $bpFrom->gt($itemFloor) ? $bpFrom : $itemFloor;
+                    $itemEnd   = $bpTo && $bpTo->lt($itemCeiling) ? $bpTo : $itemCeiling;
+
+                    foreach ($itemEnd->lt($itemStart) ? [] : $service->dueDatesForClient($override, $itemStart, $itemEnd) as $due) {
+                        $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due];
+                    }
+                } elseif ($curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
+                    // Позиции без расписания — задача текущего месяца. В холостой месяц
+                    // (смета только что заведена) их тоже не показываем.
+                    $dueDay = $item->due_day ? min((int) $item->due_day, $curStart->daysInMonth) : null;
+                    $dueObj = $dueDay ? $curStart->day($dueDay) : null;
+                    $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj];
+                }
+
+                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj]) {
+                    // Слот: для weekly различаем вхождения по дате; для остальных — помесячно (пусто).
+                    $slot    = $kind === 'weekly' ? $dueDateStr : null;
+                    $slotKey = $slot ? '-' . $slot : '';
+
+                    // Задача бухгалтера: в набор для главбуха попадает только то, что сейчас
+                    // «у бухгалтера» — не начатое, в работе, на паузе или на доработке.
+                    // Выполненные — этап 2 (вкладка «Выполненные»), review уже в основном списке.
+                    if ($isTeam) {
+                        $tLog    = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $effectiveAssignee);
+                        $tStatus = $tLog?->status ?? 'pending';
+                        // Кто реально делает: исполнитель лога, если он уже заведён (после
+                        // переназначения прошлый период мог остаться за прежним бухгалтером).
+                        $tDoer   = (int) ($tLog?->employee_id ?? $effectiveAssignee);
+                        if (!in_array($tStatus, ['pending', 'running', 'paused', 'rework'], true)) {
+                            continue;
+                        }
+                        if ($wy * 12 + $wm > $curMonthIdx) {
+                            continue; // будущие месяцы скрываем, как и в основном списке
+                        }
+                        $rows[] = [
+                            'uid'              => 'team_' . $item->id . '_' . $wy . '_' . $wm . ($slot ? '_' . $slot : ''),
+                            'type'             => 'planned',
+                            'client_id'        => $client->id,
+                            'client_name'      => $client->name,
+                            'year'             => $wy,
+                            'month'            => $wm,
+                            'name'             => $item->name,
+                            'branch_label'     => $item->branch_label,
+                            'periodicity'      => $item->periodicity,
+                            'reporting_period' => Service::reportingPeriodLabel($kind, $dueObj, $today->year),
+                            'due_date'         => $dueDateStr,
+                            'status'           => $tStatus,
+                            'doer_id'          => $tDoer,
+                            'doer_name'        => $employeeNames->get($tDoer),
+                            'employee_comment' => $tLog?->employee_comment,
+                        ];
+                        continue;
+                    }
+
+                    $log = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $employee->id);
+                    $status = $log?->status ?? 'pending';
+
+                    // Фильтр видимости в активном списке:
+                    if ($status === 'completed') {
+                        // Выполненные скрыты из списка (visibleTasks), но остаются в наборе —
+                        // чтобы считаться в прогрессе месяца и в «Все компании», если закрыты
+                        // в ТЕКУЩЕМ месяце. Закрытые в прошлых месяцах из набора уходят.
+                        $completedThisMonth = $log?->completed_at
+                            && $log->completed_at->year === $year && $log->completed_at->month === $month;
+                        if (!$completedThisMonth) {
+                            continue;
+                        }
+                    } elseif ($wy * 12 + $wm > $curMonthIdx) {
+                        // показываем только текущий месяц и все просроченные (прошлые месяцы);
+                        // будущие месяцы скрываем, чтобы не засорять список
+                        continue;
+                    }
+                    // позиции без даты (ручные без срока) — показываем как текущую задачу
+
+                    $rows[] = [
+                        'uid'             => 'planned_' . $item->id . '_' . $wy . '_' . $wm . ($slot ? '_' . $slot : ''),
+                        'type'            => 'planned',
+                        'item_id'         => $item->id,
+                        'slot'            => $slot, // weekly → дата вхождения, иначе null (передаётся при создании лога)
+                        'client_id'       => $client->id,
+                        'client_name'     => $client->name,
+                        'year'            => $wy,
+                        'month'           => $wm,
+                        'log_id'          => $log?->id,
+                        'name'            => $item->name,
+                        'branch_label'    => $item->branch_label,
+                        'service_group'   => $service?->service_group, // для сортировки чеклиста по группе
+                        'cost'            => (float) $item->total,
+                        'periodicity'     => $item->periodicity,
+                        'reporting_period' => Service::reportingPeriodLabel($kind, $dueObj, $today->year),
+                        'due_day'         => $dueDay,
+                        'due_date'        => $dueDateStr,
+                        'comment'         => $service?->comment,
+                        'description'     => $service?->description,
+                        'status'          => $log?->status ?? 'pending',
+                        'elapsed_seconds' => $this->calcElapsed($log),
+                        // Кто работал над задачей до меня (запись «Передана»): строка «До вас» в карточке.
+                        'handed_before'   => $this->handedBefore($logs->get($wy . '-' . $wm . '-' . $item->id . $slotKey), $employeeNames),
+                        'review_comment'  => $log?->review_comment,
+                        'employee_comment' => $log?->employee_comment,
+                        'quantity'         => (int) $item->quantity,
+                        'allows_quantity'  => (bool) ($service?->allows_quantity),
+                        'actual_quantity'  => $log?->actual_quantity,
+                        'requires_document' => (bool) ($service?->requires_document),
+                        // Эталонный БП: к его задачам принимаем только машиночитаемые форматы,
+                        // и выбор файла сразу сужаем — иначе человек узнает об отказе после загрузки.
+                        'autoaudit' => (bool) ($service?->reference_id),
+                        'documents'        => $log ? $this->docs($log) : [],
+                        'force_closed'        => (bool) ($log?->force_closed),
+                        'force_close_comment' => $log?->forceCloseNote(),
+                        'children'        => $item->children->map(function ($child) use ($logs, $wy, $wm, $slotKey, $slot, $employee) {
+                            $childLog = $this->logForEmployee($logs->get($wy . '-' . $wm . '-' . $child->id . $slotKey), $employee->id);
+
+                            return [
+                                'id'                 => $child->id,
+                                'log_id'             => $childLog?->id,
+                                'name'               => $child->name,
+                                'status'             => $childLog?->status ?? 'pending',
+                                'review_comment'     => $childLog?->review_comment,
+                                'quantity'           => (int) $child->quantity,
+                                'allows_quantity'    => (bool) ($child->service?->allows_quantity),
+                                'actual_quantity'    => $childLog?->actual_quantity,
+                                'requires_document'  => (bool) ($child->service?->requires_document),
+                                'documents'          => $childLog ? $this->docs($childLog) : [],
+                            ];
+                        })->values(),
+                    ];
+                }
+            }
+        }
+
+        return $rows;
     }
 
     // =============================================

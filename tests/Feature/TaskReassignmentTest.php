@@ -124,9 +124,9 @@ class TaskReassignmentTest extends TestCase
     private function teamTasksOf(Employee $employee): array
     {
         return $this->actingAs($employee, 'employee')
-            ->get(route('buhtasks.index'))
+            ->getJson(route('buhtasks.team'))
             ->assertOk()
-            ->viewData('teamTasks');
+            ->json('teamTasks');
     }
 
     /** Лог прошлого месяца в указанном статусе на указанном исполнителе. */

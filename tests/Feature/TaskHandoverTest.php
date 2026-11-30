@@ -135,7 +135,7 @@ class TaskHandoverTest extends TestCase
         $this->item->update(['assignee_id' => $this->accountant->id]);
         (new TaskHandover())->forClient($this->client);
 
-        $row = collect($this->page($this->head)->viewData('completed'))
+        $row = collect($this->actingAs($this->head, 'employee')->getJson(route('buhtasks.completed'))->assertOk()->json('completed'))
             ->firstWhere('id', 'handed_' . $log->id);
 
         $this->assertNotNull($row, 'переданная задача должна быть во «Выполненных» у прежнего');
