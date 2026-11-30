@@ -9,6 +9,9 @@ use App\Models\Employee;
 use App\Models\Estimate;
 use App\Models\EstimateItem;
 use App\Models\TaskReminder;
+use App\Services\Dashboard\PlannedTask;
+use App\Services\Dashboard\PlannedTaskWalk;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -37,10 +40,16 @@ use Illuminate\Database\Eloquent\Builder;
  *     и без переноса вычисляется по текущему ответственному.
  *
  * `preview()` считает то же самое, но ничего не меняет: окно подтверждения показывает
- * человеку ровно те цифры, которые получатся после сохранения.
+ * человеку ровно те цифры, которые получатся после сохранения. Незакрытые задачи в окне
+ * считаются по самим задачам (openTasks), а не по напоминаниям: напоминание при сдаче
+ * задачи не закрывается, и по ним выходило «81 незакрытая» там, где долга не было
+ * (Элефант ЛТД, 30.11.2026).
  */
 class ClientResponsibleTransfer
 {
+    /** Просрочку раньше этой даты задачник не показывает (BuhTasksController::BACKLOG_CUTOFF). */
+    private const BACKLOG_CUTOFF = '2026-07-01';
+
     /** Внеплановая задача, которую ещё делать. Статусы те же, что в списке задачника. */
     private const ADHOC_OPEN = ['pending', 'running', 'paused', 'rework'];
 
@@ -92,6 +101,7 @@ class ClientResponsibleTransfer
             'to'            => $newId ? ['id' => $newId, 'name' => $names->get($newId)] : null,
             'items'         => 0,
             'reminders'     => 0,
+            'tasks'         => ['total' => 0, 'overdue' => 0, 'in_work' => 0, 'upcoming' => 0],
             'adhoc'         => 0,
             'review'        => 0,
             'stays'         => [],
@@ -108,11 +118,49 @@ class ClientResponsibleTransfer
 
         $preview['items']     = $this->itemsQuery($client, $oldId)->count();
         $preview['reminders'] = $oldId === null ? 0 : $this->remindersQuery($client, $oldId)->count();
+        $preview['tasks']     = $oldId === null ? $preview['tasks'] : $this->openTasks($client, $oldId);
         $preview['adhoc']     = $oldId === null ? 0 : $this->adhocQuery($client, $oldId)->count();
         $preview['review']    = $this->reviewCount($client);
         $preview['stays']     = $this->staysWithOthers($client, $oldId, $newId);
 
         return $preview;
+    }
+
+    /**
+     * Незакрытые сметные задачи прежнего ответственного по клиенту: ровно то, что у него
+     * сейчас стоит в БухЗадачнике. Это просрочка за полгода (не раньше отсечки) и задачи
+     * текущего месяца; будущие месяцы задачник не показывает, и окно тоже. Сданные и
+     * принятые не считаем: они остаются за ним. Остальное переходит к новому вместе с
+     * позициями сметы, начатое со статусом «Передана» (TaskHandover).
+     *
+     * Группы не пересекаются: просроченная задача считается просроченной, даже если начата.
+     *
+     * @return array{total:int, overdue:int, in_work:int, upcoming:int}
+     */
+    public function openTasks(Client $client, int $oldId, ?CarbonImmutable $today = null): array
+    {
+        $today  = ($today ?? CarbonImmutable::now())->startOfDay();
+        $cutoff = CarbonImmutable::parse(self::BACKLOG_CUTOFF);
+        $from   = $today->subMonths(6)->lt($cutoff) ? $cutoff : $today->subMonths(6);
+        $counts = ['total' => 0, 'overdue' => 0, 'in_work' => 0, 'upcoming' => 0];
+
+        PlannedTaskWalk::load($from, $today->endOfMonth(), $from, $today, collect([$client->id]))
+            ->each(function (PlannedTask $task) use ($oldId, $today, &$counts) {
+                if ($task->assigneeId !== $oldId || in_array($task->status, ['completed', 'review'], true)) {
+                    return;
+                }
+
+                $group = match (true) {
+                    $task->due !== null && $task->due->lt($today)                    => 'overdue',
+                    in_array($task->status, ['running', 'paused', 'rework'], true) => 'in_work',
+                    default                                                          => 'upcoming',
+                };
+
+                $counts[$group]++;
+                $counts['total']++;
+            });
+
+        return $counts;
     }
 
     /**

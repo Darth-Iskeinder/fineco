@@ -1,8 +1,10 @@
 {{-- Подтверждение смены ответственного у клиента.
 
-     Смена ответственного забирает с собой незакрытую работу: позиции сметы, напоминания
-     и внеплановые задачи прежнего сотрудника переезжают на нового (ClientResponsibleTransfer).
-     Молча это делать нельзя — человек должен видеть, что именно переедет, до сохранения.
+     Смена ответственного забирает с собой незакрытую работу: позиции сметы, незакрытые
+     задачи и внеплановые задачи прежнего сотрудника переезжают на нового
+     (ClientResponsibleTransfer). Молча это делать нельзя — человек должен видеть, что
+     именно переедет, до сохранения. Незакрытые задачи окно считает по самим задачам, как
+     их видно в БухЗадачнике прежнего (openTasks), нулевые группы не показывает.
 
      Общий блок для списка клиентов и карточки: цифры считает сервер тем же кодом, что
      потом выполняет перенос, поэтому окно не может обещать одно, а сделать другое.
@@ -60,6 +62,26 @@
                 if (mod10 === 1 && mod100 !== 11) return count + ' ' + one;
                 if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return count + ' ' + few;
                 return count + ' ' + many;
+            },
+
+            /**
+             * Незакрытые задачи прежнего по группам, без нулевых. Одна группа уходит в
+             * строку с числом («20 незакрытых задач, срок впереди»), несколько идут
+             * подпунктами: так видно, есть ли за прежним настоящий долг.
+             */
+            transferTaskLines(tasks) {
+                const groups = [
+                    ['overdue',  'просрочено', 'срок прошёл'],
+                    ['in_work',  'в работе', 'уже в работе'],
+                    ['upcoming', 'срок впереди', 'срок впереди'],
+                ].filter(([key]) => (tasks?.[key] || 0) > 0);
+                const head = this.transferPlural(tasks?.total || 0, 'незакрытая задача', 'незакрытые задачи', 'незакрытых задач');
+                if (groups.length === 1) return { head: head + ', ' + groups[0][2], parts: [] };
+                return {
+                    head: head + ':',
+                    parts: groups.map(([key, label]) => label + ': ' + tasks[key]
+                        + (key === 'in_work' ? ', потраченное время останется за прежним ответственным' : '')),
+                };
             },
         };
     }
@@ -129,7 +151,7 @@
                         <div class="space-y-3">
                             {{-- Переносить нечего: вся работа по клиенту стоит на других
                                  сотрудниках. Пустой список «перейдёт: 0 позиций» только путал бы. --}}
-                            <template x-if="!transfer.data.items && !transfer.data.reminders && !transfer.data.adhoc">
+                            <template x-if="!transfer.data.items && !transfer.data.tasks?.total && !transfer.data.adhoc">
                                 <p class="text-sm text-slate-600">
                                     Незакрытой работы за
                                     <span x-text="transfer.data.from ? transfer.data.from.name : 'прежним ответственным'"></span>
@@ -137,7 +159,7 @@
                                 </p>
                             </template>
 
-                            <template x-if="transfer.data.items || transfer.data.reminders || transfer.data.adhoc">
+                            <template x-if="transfer.data.items || transfer.data.tasks?.total || transfer.data.adhoc">
                                 <div>
                                     <p class="text-sm font-medium text-slate-700 mb-2">
                                         Перейдёт к <span x-text="transfer.data.to.name"></span>:
@@ -145,8 +167,16 @@
                                     <ul class="space-y-1 text-sm text-slate-600">
                                         <li x-show="transfer.data.items"
                                             x-text="'• ' + transferPlural(transfer.data.items, 'позиция сметы', 'позиции сметы', 'позиций сметы')"></li>
-                                        <li x-show="transfer.data.reminders"
-                                            x-text="'• ' + transferPlural(transfer.data.reminders, 'незакрытая задача', 'незакрытые задачи', 'незакрытых задач')"></li>
+                                        {{-- Незакрытые задачи считаются по самим задачам, как в БухЗадачнике
+                                             прежнего, а не по напоминаниям: те при сдаче не закрываются. --}}
+                                        <template x-if="transfer.data.tasks?.total">
+                                            <li>
+                                                <span x-text="'• ' + transferTaskLines(transfer.data.tasks).head"></span>
+                                                <template x-for="part in transferTaskLines(transfer.data.tasks).parts" :key="part">
+                                                    <div class="pl-4" x-text="part"></div>
+                                                </template>
+                                            </li>
+                                        </template>
                                         <li x-show="transfer.data.adhoc"
                                             x-text="'• ' + transferPlural(transfer.data.adhoc, 'внеплановая задача', 'внеплановые задачи', 'внеплановых задач')"></li>
                                     </ul>

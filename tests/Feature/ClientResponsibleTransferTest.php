@@ -14,6 +14,8 @@ use App\Models\Service;
 use App\Models\TaskReminder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use App\Services\ClientResponsibleTransfer;
+use Carbon\CarbonImmutable;
 use Tests\TestCase;
 
 /**
@@ -395,5 +397,71 @@ class ClientResponsibleTransferTest extends TestCase
                 'is_active' => 1,
             ])
             ->assertOk();
+    }
+
+    private function log(EstimateItem $item, int $month, string $status): BuhTaskLog
+    {
+        return BuhTaskLog::create([
+            'employee_id'      => $this->oldHead->id,
+            'client_id'        => $this->client->id,
+            'estimate_item_id' => $item->id,
+            'year' => 2026, 'month' => $month,
+            'status' => $status,
+            'completed_at' => $status === 'completed' ? now() : null,
+            'paused_seconds' => 0,
+        ]);
+    }
+
+    /**
+     * Незакрытые задачи в окне считаются по задачам, как в БухЗадачнике прежнего, а не по
+     * напоминаниям: напоминание при сдаче не закрывается, и окно писало «81 незакрытая»
+     * там, где долга не было (Элефант ЛТД, 30.11.2026).
+     *
+     * Смета с июля, срок 20-го: задачи августа, сентября и октября. Сегодня 15 октября.
+     */
+    public function test_open_tasks_count_only_what_is_not_handed_in(): void
+    {
+        $this->estimate->forceFill(['created_at' => '2026-06-15 10:00:00'])->save();
+        $mine  = $this->item($this->oldHead->id);
+        $other = $this->item($this->accountant->id);
+
+        $this->log($mine, 7, 'completed');  // июль: сдано
+        $this->log($mine, 8, 'review');     // август: на проверке, тоже сдано
+        $this->log($mine, 9, 'paused');     // сентябрь: начата, но срок прошёл
+        $this->log($other, 9, 'pending');   // чужая позиция: не считается
+        $this->reminder($this->oldHead->id, TaskReminder::STATUS_PENDING, '2026-07-20'); // старое напоминание сданной задачи
+
+        $tasks = (new ClientResponsibleTransfer())->openTasks($this->client, $this->oldHead->id, CarbonImmutable::parse('2026-10-15'));
+
+        // Сентябрь просрочен, хоть и начат; октябрь впереди. Июль и август сданы.
+        $this->assertSame(['total' => 2, 'overdue' => 1, 'in_work' => 0, 'upcoming' => 1], $tasks);
+    }
+
+    public function test_started_task_of_this_month_is_in_work(): void
+    {
+        $this->estimate->forceFill(['created_at' => '2026-09-01 10:00:00'])->save();
+        $mine = $this->item(null); // без исполнителя: идёт по ответственному
+        $this->log($mine, 10, 'running');
+
+        $tasks = (new ClientResponsibleTransfer())->openTasks($this->client, $this->oldHead->id, CarbonImmutable::parse('2026-10-15'));
+
+        $this->assertSame(['total' => 1, 'overdue' => 0, 'in_work' => 1, 'upcoming' => 0], $tasks);
+    }
+
+    public function test_everything_handed_in_gives_nothing_to_move(): void
+    {
+        $this->estimate->forceFill(['created_at' => '2026-08-01 10:00:00'])->save();
+        $mine = $this->item($this->oldHead->id);
+        $this->log($mine, 9, 'completed');
+        $this->log($mine, 10, 'completed');
+
+        $preview = $this->actingAs($this->admin, 'employee')
+            ->getJson('/clients/' . $this->client->id . '/responsible-preview?employee_id=' . $this->newHead->id)
+            ->assertOk()
+            ->json();
+
+        // Будущих месяцев задачник не показывает, прошлые сданы: незакрытых нет.
+        $this->assertSame(0, (new ClientResponsibleTransfer())->openTasks($this->client, $this->oldHead->id, CarbonImmutable::parse('2026-10-25'))['total']);
+        $this->assertArrayHasKey('tasks', $preview);
     }
 }
