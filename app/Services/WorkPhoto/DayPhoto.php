@@ -24,8 +24,9 @@ use Illuminate\Support\Collection;
  *  - «Не учтено» это промежуток между первым стартом и последней остановкой, где таймер не
  *    шёл. Пробел в записи, а не нарушение.
  *
- * Производительность: не больше трёх запросов, сколько бы ни было отрезков. Отрезки дня по
- * индексу (tenant_id, employee_id, started_at), затем плановые и внеплановые задачи со
+ * Производительность: не больше трёх запросов, сколько бы ни было отрезков и людей. Отрезки
+ * дня по индексу (tenant_id, employee_id, started_at) или, для всей фирмы, (tenant_id,
+ * started_at), затем плановые и внеплановые задачи со
  * своими клиентами и группами БП, каждые одним запросом. Идущий таймер ищется в тех же двух
  * запросах. Лента и полоса (DayFeed) считаются из загруженного, в базу не ходят.
  */
@@ -48,71 +49,116 @@ class DayPhoto
      */
     public function build(Employee $employee, CarbonImmutable $day): array
     {
-        $from = $day->setTimezone(self::TIMEZONE)->startOfDay();
-        $to   = $from->addDay();
+        $from = self::dayStart($day);
 
-        $fromUtc = $from->utc();
-        $toUtc   = $to->utc();
-        $isToday = $this->now->gte($fromUtc) && $this->now->lt($toUtc);
+        return $this->day($this->load([(int) $employee->id], $from)[$employee->id] ?? [], $from);
+    }
 
-        // Нижняя граница по началу держит поиск в индексе. Отрезок длиннее суток невозможен:
-        // ночная команда останавливает всё, что идёт дольше.
-        $segments = WorkClockSegment::query()
-            ->where('employee_id', $employee->id)
-            ->where('started_at', '>=', $fromUtc->subDay())
-            ->where('started_at', '<', $toUtc)
-            ->where('ended_at', '>', $fromUtc)
-            ->orderBy('started_at')
-            ->toBase() // без моделей и Carbon на каждую строку: на 150 отрезках это заметно
-            ->get(['task_type', 'task_id', 'started_at', 'ended_at', 'end_reason']);
+    /** Полночь дня по Бишкеку. */
+    public static function dayStart(CarbonImmutable $day): CarbonImmutable
+    {
+        return $day->setTimezone(self::TIMEZONE)->startOfDay();
+    }
 
-        $ids = [
-            WorkClockSegment::TYPE_PLANNED => $segments->where('task_type', WorkClockSegment::TYPE_PLANNED)->pluck('task_id')->unique()->values()->all(),
-            WorkClockSegment::TYPE_ADHOC   => $segments->where('task_type', WorkClockSegment::TYPE_ADHOC)->pluck('task_id')->unique()->values()->all(),
-        ];
-
-        $tasks = $this->plannedTasks($ids[WorkClockSegment::TYPE_PLANNED], $employee, $isToday)
-            ->concat($this->adhocTasks($ids[WorkClockSegment::TYPE_ADHOC], $employee, $isToday))
-            ->keyBy('key');
-
-        // Отрезки, обрезанные по границам дня
-        // В базе время UTC без пояса (app.timezone = UTC)
-        $pieces = [];
-        foreach ($segments as $s) {
-            $start = max(strtotime($s->started_at . ' UTC'), $fromUtc->getTimestamp());
-            $end   = min(strtotime($s->ended_at . ' UTC'), $toUtc->getTimestamp());
-
-            if ($end > $start) {
-                $pieces[] = ['key' => $s->task_type . '-' . $s->task_id, 'start' => $start, 'end' => $end, 'reason' => $s->end_reason];
-            }
-        }
-
-        // Идущий таймер дорисовываем до текущей минуты
-        if ($isToday) {
-            foreach ($tasks as $task) {
-                if ($task['running_since'] !== null) {
-                    $start = max($task['running_since'], $fromUtc->getTimestamp());
-                    $end   = $this->now->getTimestamp();
-
-                    if ($end > $start) {
-                        $pieces[] = ['key' => $task['key'], 'start' => $start, 'end' => $end, 'reason' => self::RUNNING];
-                    }
-                }
-            }
-        }
-
-        // Задача у каждого отрезка: ленте и полосе нужны название, клиент и группа
-        foreach ($pieces as &$p) {
-            $p['task'] = $tasks[$p['key']] ?? ['key' => $p['key'], 'name' => 'Задача удалена', 'client' => null, 'url' => null, 'group' => null, 'adhoc' => false];
-        }
-        unset($p);
-
+    /** Итог и лента дня одного человека из его отрезков (см. load). */
+    public function day(array $pieces, CarbonImmutable $from): array
+    {
         return $this->summarize($pieces, $from)
             + (new DayFeed($pieces, $from->getTimestamp()))->build();
     }
 
-    /** Итог дня из обрезанных отрезков. */
-    private function summarize(array $pieces, CarbonImmutable $from): array
+    /**
+     * Отрезки дня, обрезанные по его границам, с задачей у каждого, по людям.
+     *
+     * Три запроса на любое число людей: отрезки дня, плановые задачи, внеплановые. Идущие
+     * таймеры этих людей ищутся в тех же двух запросах по задачам.
+     *
+     * @param int[]|null $employeeIds чьи; null значит вся фирма
+     * @return array<int, array> сотрудник => отрезки
+     */
+    public function load(?array $employeeIds, CarbonImmutable $from): array
+    {
+        $to      = $from->addDay();
+        $fromTs  = $from->getTimestamp();
+        $toTs    = $to->getTimestamp();
+        $isToday = $this->now->getTimestamp() >= $fromTs && $this->now->getTimestamp() < $toTs;
+
+        if ($employeeIds === []) {
+            return [];
+        }
+
+        // Нижняя граница по началу держит поиск в индексе. Отрезок длиннее суток невозможен:
+        // ночная команда останавливает всё, что идёт дольше.
+        $segments = WorkClockSegment::query()
+            ->when($employeeIds !== null, fn ($q) => $q->whereIn('employee_id', $employeeIds))
+            ->where('started_at', '>=', $from->utc()->subDay())
+            ->where('started_at', '<', $to->utc())
+            ->where('ended_at', '>', $from->utc())
+            ->orderBy('started_at')
+            ->toBase() // без моделей и Carbon на каждую строку: на сотнях отрезков это заметно
+            ->get(['employee_id', 'task_type', 'task_id', 'started_at', 'ended_at', 'end_reason']);
+
+        // Один проход: время в метки и номера задач по типам. На тысячах отрезков (экран
+        // команды) коллекции и strtotime заметно медленнее
+        $ids  = [WorkClockSegment::TYPE_PLANNED => [], WorkClockSegment::TYPE_ADHOC => []];
+        $rows = [];
+        foreach ($segments as $s) {
+            $ids[$s->task_type][$s->task_id] = true;
+            $rows[] = [$s, self::utc($s->started_at), self::utc($s->ended_at)];
+        }
+
+        $tasks = $this->plannedTasks(array_keys($ids[WorkClockSegment::TYPE_PLANNED]), $employeeIds, $isToday)
+            ->concat($this->adhocTasks(array_keys($ids[WorkClockSegment::TYPE_ADHOC]), $employeeIds, $isToday))
+            ->keyBy('key');
+
+        $gone = fn (string $key) => ['key' => $key, 'name' => 'Задача удалена', 'client' => null, 'url' => null, 'group' => null, 'adhoc' => false];
+
+        $byEmployee = [];
+        foreach ($rows as [$s, $started, $ended]) {
+            $start = max($started, $fromTs);
+            $end   = min($ended, $toTs);
+
+            if ($end > $start) {
+                $key = $s->task_type . '-' . $s->task_id;
+                $byEmployee[(int) $s->employee_id][] = ['key' => $key, 'start' => $start, 'end' => $end,
+                    'reason' => $s->end_reason, 'task' => $tasks[$key] ?? $gone($key)];
+            }
+        }
+
+        // Идущий таймер дорисовываем до текущей минуты. Он у того, у кого задача сейчас
+        if ($isToday) {
+            foreach ($tasks as $task) {
+                $who = $task['employee_id'];
+
+                if ($task['running_since'] === null || ($employeeIds !== null && !in_array($who, $employeeIds, true))) {
+                    continue;
+                }
+
+                $start = max($task['running_since'], $fromTs);
+                $end   = $this->now->getTimestamp();
+
+                if ($end > $start) {
+                    $byEmployee[$who][] = ['key' => $task['key'], 'start' => $start, 'end' => $end,
+                        'reason' => self::RUNNING, 'task' => $task];
+                }
+            }
+        }
+
+        return $byEmployee;
+    }
+
+    /**
+     * «2026-11-30 03:00:00» из базы в метку времени. В базе UTC без пояса (app.timezone = UTC),
+     * формат один у MySQL и PostgreSQL. Дробные секунды, если появятся, отбрасываются.
+     */
+    private static function utc(string $value): int
+    {
+        return gmmktime((int) substr($value, 11, 2), (int) substr($value, 14, 2), (int) substr($value, 17, 2),
+            (int) substr($value, 5, 2), (int) substr($value, 8, 2), (int) substr($value, 0, 4));
+    }
+
+    /** Итог дня из обрезанных отрезков. $withRows: разбивка по задачам, экрану команды не нужна. */
+    public function summarize(array $pieces, CarbonImmutable $from, bool $withRows = true): array
     {
         $worked  = array_values(array_filter($pieces, fn ($p) => $p['reason'] !== WorkClockSegment::END_AUTO_STOP));
         $stopped = array_values(array_filter($pieces, fn ($p) => $p['reason'] === WorkClockSegment::END_AUTO_STOP));
@@ -129,7 +175,7 @@ class DayPhoto
         $span  = $first !== null && $last > $first ? $last - $first : 0;
 
         $rows = [];
-        foreach ($pieces as $p) {
+        foreach ($withRows ? $pieces : [] as $p) {
             $row = $rows[$p['key']] ?? [
                 'task'     => $p['task'],
                 'seconds'  => 0,
@@ -202,7 +248,7 @@ class DayPhoto
     }
 
     /** Плановые задачи дня и идущая сейчас, одним запросом вместе с клиентом, названием и группой БП. */
-    private function plannedTasks(array $ids, Employee $employee, bool $withRunning): Collection
+    private function plannedTasks(array $ids, ?array $employeeIds, bool $withRunning): Collection
     {
         if (!$ids && !$withRunning) {
             return collect();
@@ -212,12 +258,12 @@ class DayPhoto
             ->leftJoin('estimate_items', 'estimate_items.id', '=', 'buh_task_logs.estimate_item_id')
             ->leftJoin('services', 'services.id', '=', 'estimate_items.service_id')
             ->leftJoin('clients', 'clients.id', '=', 'buh_task_logs.client_id')
-            ->where(function ($q) use ($ids, $employee, $withRunning) {
+            ->where(function ($q) use ($ids, $employeeIds, $withRunning) {
                 $q->whereIn('buh_task_logs.id', $ids ?: [0]);
 
                 if ($withRunning) {
-                    $q->orWhere(fn ($r) => $r->where('buh_task_logs.employee_id', $employee->id)
-                        ->where('buh_task_logs.status', 'running'));
+                    $q->orWhere(fn ($r) => $r->where('buh_task_logs.status', 'running')
+                        ->when($employeeIds !== null, fn ($w) => $w->whereIn('buh_task_logs.employee_id', $employeeIds)));
                 }
             })
             ->toBase()
@@ -226,11 +272,11 @@ class DayPhoto
                 'buh_task_logs.employee_id', 'estimate_items.name as task_name', 'clients.name as client_name',
                 'services.service_group',
             ])
-            ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_PLANNED, $t, $t->task_name ?? 'Задача', $employee));
+            ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_PLANNED, $t, $t->task_name ?? 'Задача'));
     }
 
     /** Внеплановые задачи дня и идущая сейчас, одним запросом вместе с клиентом и группой БП. */
-    private function adhocTasks(array $ids, Employee $employee, bool $withRunning): Collection
+    private function adhocTasks(array $ids, ?array $employeeIds, bool $withRunning): Collection
     {
         if (!$ids && !$withRunning) {
             return collect();
@@ -239,12 +285,12 @@ class DayPhoto
         return BuhAdhocTask::query()
             ->leftJoin('services', 'services.id', '=', 'buh_adhoc_tasks.service_id')
             ->leftJoin('clients', 'clients.id', '=', 'buh_adhoc_tasks.client_id')
-            ->where(function ($q) use ($ids, $employee, $withRunning) {
+            ->where(function ($q) use ($ids, $employeeIds, $withRunning) {
                 $q->whereIn('buh_adhoc_tasks.id', $ids ?: [0]);
 
                 if ($withRunning) {
-                    $q->orWhere(fn ($r) => $r->where('buh_adhoc_tasks.employee_id', $employee->id)
-                        ->where('buh_adhoc_tasks.status', 'running'));
+                    $q->orWhere(fn ($r) => $r->where('buh_adhoc_tasks.status', 'running')
+                        ->when($employeeIds !== null, fn ($w) => $w->whereIn('buh_adhoc_tasks.employee_id', $employeeIds)));
                 }
             })
             ->toBase()
@@ -253,13 +299,12 @@ class DayPhoto
                 'buh_adhoc_tasks.employee_id', 'buh_adhoc_tasks.name as task_name', 'clients.name as client_name',
                 'services.service_group',
             ])
-            ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_ADHOC, $t, $t->task_name ?? 'Задача', $employee));
+            ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_ADHOC, $t, $t->task_name ?? 'Задача'));
     }
 
-    private function task(string $type, object $t, string $name, Employee $employee): array
+    private function task(string $type, object $t, string $name): array
     {
-        // Идёт сейчас и именно у этого человека: задачу могли передать, а таймер остался чужим
-        $running = $t->status === 'running' && $t->resumed_at && (int) $t->employee_id === $employee->id;
+        $running = $t->status === 'running' && $t->resumed_at;
 
         return [
             'key'           => $type . '-' . $t->id,
@@ -268,6 +313,7 @@ class DayPhoto
             'url'           => route('buhtasks.index', ['open' => $type . '-' . $t->id]),
             'group'         => $t->service_group,
             'adhoc'         => $type === WorkClockSegment::TYPE_ADHOC,
+            'employee_id'   => (int) $t->employee_id,
             'running_since' => $running ? CarbonImmutable::parse($t->resumed_at, 'UTC')->getTimestamp() : null,
         ];
     }

@@ -15,6 +15,8 @@ use App\Models\Tenant;
 use App\Models\WorkClockSegment;
 use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\GroupColors;
+use App\Services\WorkPhoto\PeopleCircle;
+use App\Services\WorkPhoto\TeamDay;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -359,6 +361,123 @@ class WorkPhotoPageTest extends TestCase
             ->assertSee('Банк, касса, платежи');
     }
 
+    // ── Круг людей и команда (этап 5а) ────────────────────────────────────
+
+    public function test_head_accountant_sees_own_clients_team_and_nobody_else(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+
+        $head     = $this->withBuhtasks($this->employee(Role::HEAD_ACCOUNTANT));
+        $outsider = $this->employee(Role::ACCOUNTANT);
+        $mine     = Client::create(['name' => 'ООО Главбуха ' . uniqid(), 'inn' => 'HEAD' . substr(uniqid(), -8), 'responsible_employee_id' => $head->id]);
+        $this->assign($mine, $this->accountant);
+
+        $this->assertEqualsCanonicalizing([$head->id, $this->accountant->id], PeopleCircle::of($head, false));
+
+        $this->segment($this->planned('Её задача'), '2026-12-01 03:00:00', '2026-12-01 04:00:00', 'paused');
+        $this->segment($this->planned('Чужая'), '2026-12-01 03:00:00', '2026-12-01 05:00:00', 'paused', ['employee_id' => $outsider->id]);
+
+        $this->actingAs($head, 'employee')->get(route('work-photo.index'))
+            ->assertOk()
+            ->assertSee('Команда · 1 декабря, вторник')
+            ->assertSee($this->accountant->full_name)
+            ->assertDontSee($outsider->full_name);
+
+        // Её день открывается, чужой нет: вместо него свой
+        $this->actingAs($head, 'employee')->get(route('work-photo.index', ['employee' => $this->accountant->id]))
+            ->assertOk()->assertSee($this->accountant->full_name . ' · 1 декабря')->assertSee('← Команда');
+
+        $this->actingAs($head, 'employee')->get(route('work-photo.index', ['employee' => $outsider->id]))
+            ->assertOk()->assertDontSee($outsider->full_name)->assertSee('Команда · 1 декабря');
+    }
+
+    public function test_accountant_has_no_team_screen(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+
+        $this->actingAs($this->accountant, 'employee')->get(route('work-photo.index', ['view' => 'team']))
+            ->assertOk()
+            ->assertSee($this->accountant->full_name . ' · 1 декабря')
+            ->assertDontSee('data-tabs', false);
+    }
+
+    public function test_manager_sees_whole_firm_idle_people_and_running_timers(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+
+        $manager = $this->employee(Role::MANAGER);
+        $idle    = $this->employee(Role::ACCOUNTANT);
+
+        $a = $this->planned('Банковские выписки', 'Банк, касса, платежи');
+        $this->segment($a, '2026-12-01 03:00:00', '2026-12-01 04:00:00', 'paused');
+        $a->forceFill(['status' => 'running', 'resumed_at' => '2026-12-01 09:30:00'])->saveQuietly();
+
+        $this->actingAs($manager, 'employee')->get(route('work-photo.index'))
+            ->assertOk()
+            ->assertSee('Команда · 1 декабря')
+            ->assertSee($this->accountant->full_name)
+            ->assertSee('1 ч 30 мин')
+            ->assertSee('Таймер не включали')
+            ->assertSee($idle->full_name)
+            ->assertSee('Сейчас в работе')
+            ->assertSee('с 15:30');
+
+        // Своя вкладка у руководителя тоже есть
+        $this->actingAs($manager, 'employee')->get(route('work-photo.index', ['view' => 'me']))
+            ->assertOk()->assertSee($manager->full_name . ' · 1 декабря');
+    }
+
+    public function test_team_numbers_match_the_persons_own_day(): void
+    {
+        $a = $this->planned('Первичка', 'Сбор и первичка');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 05:20:00', 'completed');
+        $this->segment($a, '2026-11-30 08:00:00', '2026-11-30 14:00:00', WorkClockSegment::END_AUTO_STOP);
+
+        $team = (new TeamDay(CarbonImmutable::now()))->build(null, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $row  = collect($team['rows'])->first(fn ($r) => $r['employee']->id === $this->accountant->id);
+        $own  = $this->photo('2026-11-30');
+
+        $this->assertSame($own['recorded'], $row['recorded']);
+        $this->assertSame($own['unrecorded'], $row['unrecorded']);
+        $this->assertSame($own['stopped'], $row['stopped']);
+        $this->assertSame([], $team['now'], 'вчерашний день без «сейчас в работе»');
+    }
+
+    public function test_team_bars_share_one_hour_scale(): void
+    {
+        $early = $this->employee(Role::ACCOUNTANT);
+        $this->segment($this->planned('Рано'), '2026-11-30 01:00:00', '2026-11-30 02:00:00', 'paused', ['employee_id' => $early->id]); // 07:00
+        $this->segment($this->planned('Днём'), '2026-11-30 05:00:00', '2026-11-30 06:00:00', 'paused');
+
+        $team = (new TeamDay(CarbonImmutable::now()))->build(null, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+
+        $this->assertSame('07:00', $team['hours'][0]);
+        foreach ($team['rows'] as $r) {
+            $this->assertSame($team['hours'], $r['bar']['hours']);
+        }
+    }
+
+    public function test_team_query_count_does_not_grow_with_people(): void
+    {
+        for ($e = 0; $e < 8; $e++) {
+            $person = $this->employee(Role::ACCOUNTANT);
+            for ($i = 0; $i < 10; $i++) {
+                $start = CarbonImmutable::parse('2026-11-30 03:00:00')->addMinutes($e * 3 + $i * 20);
+                $this->segment($this->planned('П' . $e . '-' . $i), $start, $start->addMinutes(10), 'completed', ['employee_id' => $person->id]);
+            }
+        }
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $team = (new TeamDay(CarbonImmutable::now()))->build(null, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $queries = count(DB::getQueryLog());
+        DB::disableQueryLog();
+
+        $this->assertCount(8, $team['rows']);
+        $this->assertLessThanOrEqual(4, $queries, 'отрезки, две таблицы задач, люди');
+    }
+
     public function test_bad_or_future_date_falls_back_to_today(): void
     {
         foreach (['2026-12-05', '2026-11-01', '2026-02-31', 'вчера'] as $date) {
@@ -436,6 +555,24 @@ class WorkPhotoPageTest extends TestCase
             'employee_id' => $this->accountant->id, 'created_by' => $this->accountant->id,
             'client_id' => $this->client->id, 'name' => $name, 'cost' => 0,
             'year' => 2026, 'month' => 11, 'status' => 'paused', 'paused_seconds' => 0,
+        ]);
+    }
+
+    private function withBuhtasks(Employee $employee): Employee
+    {
+        $employee->modules()->attach(Module::where('name', 'buhtasks')->value('id'));
+
+        return $employee;
+    }
+
+    private function assign(Client $client, Employee $assignee): void
+    {
+        $service = Service::create(['name' => 'Услуга ' . uniqid(), 'periodicity' => 'Ежемесячно', 'start_day' => [5], 'is_active' => true]);
+        $estimate = Estimate::firstOrCreate(['client_id' => $client->id], ['total' => 0]);
+        $estimate->items()->create([
+            'service_id' => $service->id, 'type' => 'recurring', 'name' => $service->name,
+            'periodicity' => 'Ежемесячно', 'cost' => 0, 'quantity' => 1, 'total' => 0, 'sort_order' => 0,
+            'assignee_id' => $assignee->id,
         ]);
     }
 

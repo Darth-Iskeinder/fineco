@@ -32,12 +32,30 @@ class DayFeed
     /** Сдвиг Бишкека от UTC в этот день: форматировать время без Carbon на каждую строку. */
     private readonly int $offset;
 
-    public function __construct(private readonly array $pieces, private readonly int $dayStart)
-    {
+    /**
+     * @param int[]|null $hours [с, до] часов для полосы. Экран команды задаёт общий диапазон,
+     *                          чтобы часы у всех людей стояли друг под другом.
+     */
+    public function __construct(
+        private readonly array $pieces,
+        private readonly int $dayStart,
+        private readonly ?array $hours = null,
+    ) {
         $this->offset = (new \DateTimeZone(DayPhoto::TIMEZONE))->getOffset(new \DateTimeImmutable('@' . $dayStart));
     }
 
     public function build(): array
+    {
+        return $this->compute(true);
+    }
+
+    /** Только полоса: экрану команды лента и раскладки каждого человека не нужны. */
+    public function bar(): array
+    {
+        return $this->compute(false)['bar'];
+    }
+
+    private function compute(bool $full): array
     {
         $pieces = $this->pieces;
         usort($pieces, fn ($a, $b) => [$a['start'], $a['end']] <=> [$b['start'], $b['end']]);
@@ -48,12 +66,17 @@ class DayFeed
         }
         unset($p);
 
-        $feed   = $this->feed($pieces);
+        $feed = $this->feed($pieces);
+
+        if (!$full) {
+            return ['bar' => $this->drawBar($pieces, $feed)];
+        }
+
         $worked = array_filter($pieces, fn ($p) => !$this->isStopped($p));
 
         return [
             'feed'     => $feed,
-            'bar'      => $this->bar($pieces, $feed),
+            'bar'      => $this->drawBar($pieces, $feed),
             'byClient' => $this->share($worked, fn ($p) => ['name' => $p['task']['client'] ?? 'Без клиента', 'color' => null]),
             'byGroup'  => $this->share($worked, fn ($p) => ['name' => $p['row']['group'], 'color' => $p['row']['color']]),
         ];
@@ -130,16 +153,9 @@ class DayFeed
     }
 
     /** Полоса «День по часам»: куски задач, штриховка пробелов, часы под полосой. */
-    private function bar(array $pieces, array $feed): array
+    private function drawBar(array $pieces, array $feed): array
     {
-        $fromHour = self::DAY_FROM_HOUR;
-        $toHour   = self::DAY_TO_HOUR;
-
-        foreach ($pieces as $p) {
-            $end      = $this->isStopped($p) ? $p['start'] : $p['end'];
-            $fromHour = min($fromHour, intdiv($p['start'] - $this->dayStart, 3600));
-            $toHour   = max($toHour, min(24, (int) ceil(($end - $this->dayStart) / 3600)));
-        }
+        [$fromHour, $toHour] = $this->hours ?? self::hourRange($pieces, $this->dayStart);
 
         $from = $this->dayStart + $fromHour * 3600;
         $to   = $this->dayStart + $toHour * 3600;
@@ -184,6 +200,26 @@ class DayFeed
             'gaps'    => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'gap'),
             'stopped' => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'stopped'),
         ];
+    }
+
+    /**
+     * Часы полосы: с 9 до 18, шире, если работали раньше или позже. У забытого таймера в счёт
+     * идёт только начало: до 20:00 его дотянула система.
+     *
+     * @return int[] [с, до]
+     */
+    public static function hourRange(array $pieces, int $dayStart): array
+    {
+        $fromHour = self::DAY_FROM_HOUR;
+        $toHour   = self::DAY_TO_HOUR;
+
+        foreach ($pieces as $p) {
+            $end      = $p['reason'] === WorkClockSegment::END_AUTO_STOP ? $p['start'] : $p['end'];
+            $fromHour = min($fromHour, intdiv($p['start'] - $dayStart, 3600));
+            $toHour   = max($toHour, min(24, (int) ceil(($end - $dayStart) / 3600)));
+        }
+
+        return [$fromHour, $toHour];
     }
 
     /** Сколько времени на что ушло, от большего к меньшему; pct от самого большого. */

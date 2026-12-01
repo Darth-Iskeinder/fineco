@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Employee;
 use App\Models\Tenant;
 use App\Services\WorkPhoto\DayPhoto;
+use App\Services\WorkPhoto\PeopleCircle;
+use App\Services\WorkPhoto\TeamDay;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
@@ -15,9 +17,10 @@ use Illuminate\View\View;
  * «Фото рабочего дня»: человек видит свой день по таймеру БухЗадачника.
  *
  * Этап 2а (01.12.2026): один день, три цифры. Этап 2б: полоса «День по часам», лента дня,
- * раскладки по группам БП и клиентам (DayFeed). Вендор, зашедший в фирму, видит всегда и
- * выбирает, чей день смотреть (?employee=). Сотрудникам страница открывается флагом фирмы
- * (work-photo:access --on), Fineco открыта 01.12.2026.
+ * раскладки по группам БП и клиентам (DayFeed). Этап 5а: «Команда за день» (TeamDay) у тех,
+ * кто видит не только себя (PeopleCircle), щелчок по человеку открывает его день
+ * (?employee=, только из своего круга). Вендор, зашедший в фирму, видит всю фирму. Сотрудникам
+ * страница открывается флагом фирмы (work-photo:access --on), Fineco открыта 01.12.2026.
  */
 class WorkPhotoController extends Controller
 {
@@ -29,24 +32,34 @@ class WorkPhotoController extends Controller
         $today = $now->setTimezone(DayPhoto::TIMEZONE)->startOfDay();
         $day   = $this->day($request, $today);
 
-        $vendor   = Impersonation::isActive();
-        $employee = auth('employee')->user();
-        $choices  = collect();
+        $me     = auth('employee')->user();
+        $circle = PeopleCircle::of($me, Impersonation::isActive());
 
-        if ($vendor) {
-            $choices  = Employee::orderBy('full_name')->get(['id', 'full_name', 'role_id'])->load('role:id,display_name');
-            $employee = $choices->firstWhere('id', (int) $request->query('employee')) ?? $employee;
+        // Чужой день только из своего круга, иначе свой. Команда по умолчанию у тех, у кого она есть
+        $asked    = (int) $request->query('employee');
+        $employee = $me;
+
+        if ($asked && $asked !== $me->id && PeopleCircle::includes($circle, $asked)) {
+            $employee = Employee::withTrashed()->with('role:id,display_name')->find($asked) ?? $me;
         }
+
+        $hasTeam = PeopleCircle::hasTeam($circle);
+        $view    = match (true) {
+            $employee->id !== $me->id                         => 'person',
+            $hasTeam && $request->query('view') !== 'me'      => 'team',
+            default                                           => 'me',
+        };
 
         $first = CarbonImmutable::parse(DayPhoto::FIRST_DAY, DayPhoto::TIMEZONE);
         $prev  = $day->subDay();
         $next  = $day->addDay();
 
         return view('work-photo.index', [
-            'photo'    => (new DayPhoto($now))->build($employee, $day),
+            'view'     => $view,
+            'hasTeam'  => $hasTeam,
+            'team'     => $view === 'team' ? (new TeamDay($now))->build($circle, $day) : null,
+            'photo'    => $view === 'team' ? null : (new DayPhoto($now))->build($employee, $day),
             'employee' => $employee,
-            'vendor'   => $vendor,
-            'choices'  => $choices,
             'day'      => $day,
             'isToday'  => $day->equalTo($today),
             'prev'     => $prev->gte($first) ? $prev : null,
