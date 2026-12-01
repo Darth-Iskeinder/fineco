@@ -87,16 +87,11 @@ class TeamPeriod
             }
 
             $row['percent'] = WorkNorm::percent($row['recorded'] + $row['other'], $row['norm']);
-            $row['trust']   = self::trust($row);
             $row['before']  = $compare !== null ? ($compare[$person->id] ?? null) : null;
             $rows[]         = $row;
         }
 
         usort($rows, fn ($a, $b) => [$b['recorded'], $a['employee']->full_name] <=> [$a['recorded'], $b['employee']->full_name]);
-
-        $recorded = array_sum(array_column($rows, 'recorded'));
-        $other    = array_sum(array_column($rows, 'other'));
-        $norm     = array_sum(array_column($rows, 'norm'));
 
         return [
             'period'   => $period,
@@ -104,11 +99,7 @@ class TeamPeriod
             'lastDay'  => $end->subDay(),
             'rows'     => $rows,
             'idle'     => $idle,
-            'total'    => $recorded,
-            'other'    => $other,
-            'percent'  => WorkNorm::percent($recorded + $other, $norm),
-            'trust'    => self::trust(['recorded' => $recorded, 'other' => $other, 'unrecorded' => array_sum(array_column($rows, 'unrecorded'))]),
-            'before'   => $compare !== null ? WorkNorm::percent(array_sum(array_column($compare, 'recorded')), array_sum(array_column($compare, 'norm'))) : null,
+            'total'    => array_sum(array_column($rows, 'recorded')),
             'compare'  => $compare !== null,
             'prevStart' => $prevStart,
         ] + $totals->result();
@@ -266,18 +257,6 @@ class TeamPeriod
         }
 
         return $out;
-    }
-
-    /**
-     * «Насколько верить цифрам»: какая часть рабочего промежутка чем-то объяснена, таймером
-     * или подписью. Обед не в счёт ни туда, ни сюда. null, если промежутка не было.
-     */
-    public static function trust(array $s): ?int
-    {
-        $explained = $s['recorded'] + $s['other'];
-        $whole     = $explained + $s['unrecorded'];
-
-        return $whole > 0 ? (int) round($explained / $whole * 100) : null;
     }
 
     /** Клетка дня в строке человека: насколько день записан. */

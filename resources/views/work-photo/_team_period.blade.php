@@ -37,23 +37,7 @@
             {{ $isWeek ? 'На этой неделе таймер никто не запускал.' : 'В этом месяце таймер никто не запускал.' }}
         </p>
     @else
-        <div class="flex flex-wrap items-baseline justify-between gap-3 px-5 pb-2 pt-3">
-            <p class="text-sm font-medium text-slate-700">{{ $isWeek ? 'Кто чем был занят на неделе' : 'Нагрузка за месяц' }}</p>
-            @if ($teamRange['percent'] !== null)
-                <p class="text-sm text-slate-600" data-team-percent>
-                    Команда записала <span class="font-semibold text-slate-800">{{ $teamRange['percent'] }}%</span> нормы
-                    @if ($teamRange['before'] !== null)
-                        <span class="text-slate-400">· {{ $prev }} {{ $teamRange['before'] }}%</span>
-                    @endif
-                    @if ($teamRange['trust'] !== null)
-                        <span class="text-slate-400">·</span>
-                        <span title="Какая часть рабочего времени объяснена таймером или подписью пробела. Обед не в счёт." data-trust>
-                            объяснено <span class="font-semibold text-slate-800">{{ $teamRange['trust'] }}%</span> рабочего времени
-                        </span>
-                    @endif
-                </p>
-            @endif
-        </div>
+        <p class="px-5 pb-2 pt-3 text-sm font-medium text-slate-700">{{ $isWeek ? 'Кто чем был занят на неделе' : 'Нагрузка за месяц' }}</p>
 
         <div class="overflow-x-auto">
             <table class="w-full text-sm">
@@ -64,7 +48,6 @@
                         <th class="py-2 pr-4 text-right font-medium">Записано</th>
                         <th class="py-2 pr-4 text-right font-medium">Доля нормы</th>
                         <th class="py-2 pr-4 text-right font-medium">Не учтено</th>
-                        <th class="py-2 pr-4 text-right font-medium">Объяснено</th>
                         <th class="py-2 pr-5 text-right font-medium">Дней с таймером</th>
                     </tr>
                 </thead>
@@ -106,8 +89,6 @@
                                 @endif
                             </td>
                             <td class="py-2.5 pr-4 text-right whitespace-nowrap tabular-nums text-slate-600">{{ Page::duration($r['unrecorded']) }}</td>
-                            <td class="py-2.5 pr-4 text-right whitespace-nowrap tabular-nums text-slate-600"
-                                title="Какая часть рабочего времени объяснена таймером или подписью пробела">{{ $r['trust'] !== null ? $r['trust'] . '%' : '' }}</td>
                             <td class="py-2.5 pr-5 text-right whitespace-nowrap tabular-nums text-slate-600">{{ $r['worked'] }}</td>
                         </tr>
                     @endforeach

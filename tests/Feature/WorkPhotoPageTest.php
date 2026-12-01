@@ -930,7 +930,7 @@ class WorkPhotoPageTest extends TestCase
         ])->assertNotFound();
     }
 
-    public function test_label_on_a_remembered_day_reaches_team_month_and_trust(): void
+    public function test_label_on_a_remembered_day_reaches_team_month(): void
     {
         $this->tenant->setWorkPhotoEnabled(true);
         $a = $this->planned('Выписки');
@@ -942,18 +942,19 @@ class WorkPhotoPageTest extends TestCase
             ->first(fn ($r) => $r['employee']->id === $this->accountant->id);
 
         $this->assertSame(0, $team()['other']);
-        $this->assertSame(67, $team()['trust'], '2 ч из 3');
+        $this->assertSame(3600, $team()['unrecorded']);
 
         $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), [
             'date' => '2026-11-28', 'start' => strtotime('2026-11-28 04:00:00 UTC'), 'end' => strtotime('2026-11-28 05:00:00 UTC'), 'label' => 'calls',
         ])->assertRedirect();
 
         $this->assertSame(3600, $team()['other'], 'память дня сброшена');
-        $this->assertSame(100, $team()['trust']);
+        $this->assertSame(0, $team()['unrecorded']);
 
         $this->actingAs($this->employee(Role::MANAGER), 'employee')
             ->get(route('work-photo.index', ['period' => 'month', 'date' => '2026-11-28']))
-            ->assertOk()->assertSee('прочая 1 ч 00 мин')->assertSee('data-trust', false);
+            ->assertOk()->assertSee('прочая 1 ч 00 мин')
+            ->assertDontSee('Объяснено')->assertDontSee('Команда записала');
     }
 
     public function test_header_timer_leads_to_own_day_when_page_is_open(): void
