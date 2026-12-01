@@ -14,6 +14,7 @@ use App\Models\Service;
 use App\Models\Tenant;
 use App\Models\WorkClockSegment;
 use App\Services\WorkPhoto\DayPhoto;
+use App\Services\WorkPhoto\GroupColors;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -243,6 +244,121 @@ class WorkPhotoPageTest extends TestCase
         $this->assertLessThanOrEqual(3, $queries, 'отрезки, плановые и внеплановые задачи, по одному запросу');
     }
 
+    // ── Лента, полоса, раскладки (этап 2б) ────────────────────────────────
+
+    public function test_feed_goes_by_time_with_gaps_between_tasks(): void
+    {
+        $a = $this->planned('Банковские выписки', 'Банк, касса, платежи');
+        $b = $this->adhoc('Справка для банка');
+
+        // 09:00-10:00, пробел 3 минуты (мелкий, не строка), 10:03-10:30, пробел час, 11:30-12:00
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($b, '2026-11-30 04:03:00', '2026-11-30 04:30:00', 'completed');
+        $this->segment($a, '2026-11-30 05:30:00', '2026-11-30 06:00:00', 'completed');
+
+        $feed = $this->photo('2026-11-30')['feed'];
+
+        $this->assertSame(['task', 'task', 'gap', 'task'], array_column($feed, 'type'));
+        $this->assertSame('10:30', $feed[2]['from']);
+        $this->assertSame(3600, $feed[2]['seconds']);
+        $this->assertSame('Банк, касса, платежи', $feed[0]['group']);
+        $this->assertSame('#0F766E', $feed[0]['color']);
+        $this->assertSame('Без группы', $feed[1]['group']);
+        $this->assertTrue($feed[1]['adhoc']);
+    }
+
+    public function test_quick_closes_in_a_row_become_one_line_and_skip_the_bar(): void
+    {
+        $long = $this->planned('Первичка', 'Сбор и первичка');
+        $this->segment($long, '2026-11-30 03:00:00', '2026-11-30 03:30:00', 'paused');
+
+        // Пять закрытий по минуте подряд
+        for ($i = 0; $i < 5; $i++) {
+            $start = CarbonImmutable::parse('2026-11-30 03:31:00')->addMinutes($i * 2);
+            $this->segment($this->planned('Быстрая ' . $i), $start, $start->addSeconds(60), 'completed');
+        }
+
+        // Одиночное короткое между длинными остаётся обычной строкой
+        $this->segment($long, '2026-11-30 03:41:00', '2026-11-30 04:00:00', 'completed');
+        $this->segment($this->planned('Одна быстрая'), '2026-11-30 04:00:30', '2026-11-30 04:01:00', 'completed');
+
+        $photo = $this->photo('2026-11-30');
+        $feed  = $photo['feed'];
+
+        $this->assertSame(['task', 'fast', 'task', 'task'], array_column($feed, 'type'));
+        $this->assertSame(5, $feed[1]['count']);
+        $this->assertSame(300, $feed[1]['seconds']);
+        $this->assertSame('09:31', $feed[1]['from']);
+
+        $this->assertCount(2, $photo['bar']['blocks'], 'на полосе только два длинных куска');
+        $this->assertSame(30 * 60 + 19 * 60 + 300 + 30, $photo['recorded'], 'в «Записано» быстрые идут');
+    }
+
+    public function test_stopped_timer_is_pale_on_bar_and_left_out_of_shares(): void
+    {
+        $a = $this->planned('Зарплата', 'ЗП, кадры, соцфонд');
+        $b = $this->planned('Отчёт', 'Налоги и отчётность');
+
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($b, '2026-11-30 08:00:00', '2026-11-30 14:00:00', WorkClockSegment::END_AUTO_STOP);
+
+        $photo = $this->photo('2026-11-30');
+
+        $kinds = array_column(array_values(array_filter($photo['bar']['blocks'], fn ($b) => $b['kind'] !== 'gap')), 'kind');
+        $this->assertSame(['task', 'stopped'], $kinds);
+        $this->assertTrue($photo['bar']['stopped']);
+        $this->assertSame(['ЗП, кадры, соцфонд'], array_column($photo['byGroup'], 'name'));
+        $this->assertSame([$this->client->name], array_column($photo['byClient'], 'name'));
+
+        // Полоса 9-18, хотя забытый таймер дошёл до 20:00: в рамку идёт только его начало
+        $this->assertSame('09:00', $photo['bar']['hours'][0]);
+        $this->assertSame('18:00', end($photo['bar']['hours']));
+
+        // Строка ленты помечена, после неё пробела до конца дня нет
+        $last = end($photo['feed']);
+        $this->assertTrue($last['stopped']);
+    }
+
+    public function test_bar_widens_for_early_start_and_late_finish(): void
+    {
+        $a = $this->planned('Рано');
+        $this->segment($a, '2026-11-30 01:30:00', '2026-11-30 02:30:00', 'paused');   // 07:30-08:30
+        $this->segment($a, '2026-11-30 13:00:00', '2026-11-30 13:40:00', 'completed'); // 19:00-19:40
+
+        $hours = $this->photo('2026-11-30')['bar']['hours'];
+
+        $this->assertSame('07:00', $hours[0]);
+        $this->assertSame('20:00', end($hours));
+    }
+
+    public function test_group_colors_are_fixed_and_ignore_yo_and_latin_c(): void
+    {
+        $this->assertSame(GroupColors::for('Налоги и отчетность')['color'], GroupColors::for('Налоги и отчётность')['color']);
+        $this->assertSame('#15803D', GroupColors::for('Закрытие 1C')['color']);
+        $this->assertSame('#15803D', GroupColors::for('Закрытие 1С')['color']);
+        $this->assertSame(GroupColors::NONE, GroupColors::for(null)['name']);
+        $this->assertSame(GroupColors::NONE, GroupColors::for('  ')['name']);
+        $this->assertSame(GroupColors::for('Новая группа')['color'], GroupColors::for('Новая группа')['color'], 'запасной цвет постоянный');
+    }
+
+    public function test_page_shows_bar_feed_and_shares(): void
+    {
+        $a = $this->planned('Банковские выписки', 'Банк, касса, платежи');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 05:30:00', 'completed');
+
+        $this->asVendor()
+            ->get(route('work-photo.index', ['employee' => $this->accountant->id, 'date' => '2026-11-30']))
+            ->assertOk()
+            ->assertSee('День по часам')
+            ->assertSee('Лента дня')
+            ->assertSee('09:00–10:00')
+            ->assertSee('Не учтено')
+            ->assertSee('На что ушло время')
+            ->assertSee('По клиентам')
+            ->assertSee('Банк, касса, платежи');
+    }
+
     public function test_bad_or_future_date_falls_back_to_today(): void
     {
         foreach (['2026-12-05', '2026-11-01', '2026-02-31', 'вчера'] as $date) {
@@ -296,11 +412,11 @@ class WorkPhotoPageTest extends TestCase
         ], $extra))->save();
     }
 
-    private function planned(string $name): BuhTaskLog
+    private function planned(string $name, ?string $group = null): BuhTaskLog
     {
         $service = Service::create([
             'name' => $name . ' ' . uniqid(), 'periodicity' => 'Ежемесячно',
-            'start_day' => [5], 'is_active' => true,
+            'start_day' => [5], 'is_active' => true, 'service_group' => $group,
         ]);
         $estimate = Estimate::firstOrCreate(['client_id' => $this->client->id], ['total' => 0]);
         $item = $estimate->items()->create([

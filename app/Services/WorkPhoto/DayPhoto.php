@@ -26,7 +26,8 @@ use Illuminate\Support\Collection;
  *
  * Производительность: не больше трёх запросов, сколько бы ни было отрезков. Отрезки дня по
  * индексу (tenant_id, employee_id, started_at), затем плановые и внеплановые задачи со
- * своими клиентами, каждые одним запросом. Идущий таймер ищется в тех же двух запросах.
+ * своими клиентами и группами БП, каждые одним запросом. Идущий таймер ищется в тех же двух
+ * запросах. Лента и полоса (DayFeed) считаются из загруженного, в базу не ходят.
  */
 class DayPhoto
 {
@@ -62,6 +63,7 @@ class DayPhoto
             ->where('started_at', '<', $toUtc)
             ->where('ended_at', '>', $fromUtc)
             ->orderBy('started_at')
+            ->toBase() // без моделей и Carbon на каждую строку: на 150 отрезках это заметно
             ->get(['task_type', 'task_id', 'started_at', 'ended_at', 'end_reason']);
 
         $ids = [
@@ -74,10 +76,11 @@ class DayPhoto
             ->keyBy('key');
 
         // Отрезки, обрезанные по границам дня
+        // В базе время UTC без пояса (app.timezone = UTC)
         $pieces = [];
         foreach ($segments as $s) {
-            $start = max($s->started_at->getTimestamp(), $fromUtc->getTimestamp());
-            $end   = min($s->ended_at->getTimestamp(), $toUtc->getTimestamp());
+            $start = max(strtotime($s->started_at . ' UTC'), $fromUtc->getTimestamp());
+            $end   = min(strtotime($s->ended_at . ' UTC'), $toUtc->getTimestamp());
 
             if ($end > $start) {
                 $pieces[] = ['key' => $s->task_type . '-' . $s->task_id, 'start' => $start, 'end' => $end, 'reason' => $s->end_reason];
@@ -98,11 +101,18 @@ class DayPhoto
             }
         }
 
-        return $this->summarize($pieces, $tasks, $from);
+        // Задача у каждого отрезка: ленте и полосе нужны название, клиент и группа
+        foreach ($pieces as &$p) {
+            $p['task'] = $tasks[$p['key']] ?? ['key' => $p['key'], 'name' => 'Задача удалена', 'client' => null, 'url' => null, 'group' => null, 'adhoc' => false];
+        }
+        unset($p);
+
+        return $this->summarize($pieces, $from)
+            + (new DayFeed($pieces, $from->getTimestamp()))->build();
     }
 
     /** Итог дня из обрезанных отрезков. */
-    private function summarize(array $pieces, Collection $tasks, CarbonImmutable $from): array
+    private function summarize(array $pieces, CarbonImmutable $from): array
     {
         $worked  = array_values(array_filter($pieces, fn ($p) => $p['reason'] !== WorkClockSegment::END_AUTO_STOP));
         $stopped = array_values(array_filter($pieces, fn ($p) => $p['reason'] === WorkClockSegment::END_AUTO_STOP));
@@ -121,7 +131,7 @@ class DayPhoto
         $rows = [];
         foreach ($pieces as $p) {
             $row = $rows[$p['key']] ?? [
-                'task'     => $tasks[$p['key']] ?? ['key' => $p['key'], 'name' => 'Задача удалена', 'client' => null, 'url' => null],
+                'task'     => $p['task'],
                 'seconds'  => 0,
                 'stopped'  => 0,
                 'visits'   => 0,
@@ -191,7 +201,7 @@ class DayPhoto
         return $total;
     }
 
-    /** Плановые задачи дня и идущая сейчас, одним запросом вместе с клиентом и названием. */
+    /** Плановые задачи дня и идущая сейчас, одним запросом вместе с клиентом, названием и группой БП. */
     private function plannedTasks(array $ids, Employee $employee, bool $withRunning): Collection
     {
         if (!$ids && !$withRunning) {
@@ -200,6 +210,7 @@ class DayPhoto
 
         return BuhTaskLog::query()
             ->leftJoin('estimate_items', 'estimate_items.id', '=', 'buh_task_logs.estimate_item_id')
+            ->leftJoin('services', 'services.id', '=', 'estimate_items.service_id')
             ->leftJoin('clients', 'clients.id', '=', 'buh_task_logs.client_id')
             ->where(function ($q) use ($ids, $employee, $withRunning) {
                 $q->whereIn('buh_task_logs.id', $ids ?: [0]);
@@ -213,11 +224,12 @@ class DayPhoto
             ->get([
                 'buh_task_logs.id', 'buh_task_logs.status', 'buh_task_logs.resumed_at',
                 'buh_task_logs.employee_id', 'estimate_items.name as task_name', 'clients.name as client_name',
+                'services.service_group',
             ])
             ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_PLANNED, $t, $t->task_name ?? 'Задача', $employee));
     }
 
-    /** Внеплановые задачи дня и идущая сейчас, одним запросом вместе с клиентом. */
+    /** Внеплановые задачи дня и идущая сейчас, одним запросом вместе с клиентом и группой БП. */
     private function adhocTasks(array $ids, Employee $employee, bool $withRunning): Collection
     {
         if (!$ids && !$withRunning) {
@@ -225,6 +237,7 @@ class DayPhoto
         }
 
         return BuhAdhocTask::query()
+            ->leftJoin('services', 'services.id', '=', 'buh_adhoc_tasks.service_id')
             ->leftJoin('clients', 'clients.id', '=', 'buh_adhoc_tasks.client_id')
             ->where(function ($q) use ($ids, $employee, $withRunning) {
                 $q->whereIn('buh_adhoc_tasks.id', $ids ?: [0]);
@@ -238,6 +251,7 @@ class DayPhoto
             ->get([
                 'buh_adhoc_tasks.id', 'buh_adhoc_tasks.status', 'buh_adhoc_tasks.resumed_at',
                 'buh_adhoc_tasks.employee_id', 'buh_adhoc_tasks.name as task_name', 'clients.name as client_name',
+                'services.service_group',
             ])
             ->map(fn ($t) => $this->task(WorkClockSegment::TYPE_ADHOC, $t, $t->task_name ?? 'Задача', $employee));
     }
@@ -252,6 +266,8 @@ class DayPhoto
             'name'          => $name,
             'client'        => $t->client_name,
             'url'           => route('buhtasks.index', ['open' => $type . '-' . $t->id]),
+            'group'         => $t->service_group,
+            'adhoc'         => $type === WorkClockSegment::TYPE_ADHOC,
             'running_since' => $running ? CarbonImmutable::parse($t->resumed_at, 'UTC')->getTimestamp() : null,
         ];
     }
