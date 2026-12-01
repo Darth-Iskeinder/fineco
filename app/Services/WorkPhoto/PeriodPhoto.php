@@ -51,6 +51,7 @@ class PeriodPhoto
         $photo  = new DayPhoto($this->now);
         $hired  = WorkNorm::employment($employee);
         $pieces = $from->lt($to) ? $photo->load([(int) $employee->id], $from, $to)[$employee->id] ?? [] : [];
+        $labels = $from->lt($to) ? $photo->labels([(int) $employee->id], $from, $to)[$employee->id] ?? [] : [];
         $byDay  = self::byDay($pieces, $from, $to);
 
         // Часы полос общие на весь период, чтобы дни стояли друг под другом
@@ -62,7 +63,7 @@ class PeriodPhoto
         $hours = $byDay ? $hours : null;
 
         $days   = [];
-        $totals = ['recorded' => 0, 'unrecorded' => 0, 'stopped' => 0, 'stoppedCount' => 0, 'norm' => 0, 'running' => false, 'worked' => 0];
+        $totals = ['recorded' => 0, 'unrecorded' => 0, 'stopped' => 0, 'stoppedCount' => 0, 'norm' => 0, 'running' => false, 'worked' => 0, 'other' => 0, 'lunch' => 0];
 
         for ($d = $from; $d->lt($to); $d = $d->addDay()) {
             $list = $byDay[$d->getTimestamp()] ?? [];
@@ -78,7 +79,7 @@ class PeriodPhoto
                 continue;
             }
 
-            $sum = $photo->summarize($list, $d, withRows: false);
+            $sum = $photo->summarize($list, $d, withRows: false, labels: $labels);
 
             $days[] = [
                 'day'        => $d,
@@ -91,12 +92,16 @@ class PeriodPhoto
                 'first'      => $sum['first'],
                 'last'       => $sum['last'],
                 'norm'       => $norm,
-                'percent'    => WorkNorm::percent($sum['recorded'], $norm),
-                'bar'        => (new DayFeed($list, $d->getTimestamp(), $hours))->bar(),
+                'percent'    => WorkNorm::percent($sum['recorded'] + $sum['other'], $norm),
+                'other'      => $sum['other'],
+                'lunch'      => $sum['lunch'],
+                'bar'        => (new DayFeed($list, $d->getTimestamp(), $hours, $labels))->bar(),
             ];
 
             $totals['recorded']     += $sum['recorded'];
             $totals['unrecorded']   += $sum['unrecorded'];
+            $totals['other']        += $sum['other'];
+            $totals['lunch']        += $sum['lunch'];
             $totals['stopped']      += $sum['stopped'];
             $totals['stoppedCount'] += $sum['stoppedCount'];
             $totals['running']       = $totals['running'] || $sum['running'];
@@ -107,7 +112,7 @@ class PeriodPhoto
             'period'  => $period,
             'start'   => $start,
             'lastDay' => $end->subDay(),
-            'percent' => WorkNorm::percent($totals['recorded'], $totals['norm']),
+            'percent' => WorkNorm::percent($totals['recorded'] + $totals['other'], $totals['norm']),
             'days'    => $days,
             'hours'   => $hours ? array_map(fn ($h) => sprintf('%02d:00', $h), range($hours[0], $hours[1])) : [],
         ] + (new DayFeed($pieces, $from->getTimestamp()))->shares();

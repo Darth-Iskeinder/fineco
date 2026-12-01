@@ -6,6 +6,7 @@ use App\Models\BuhAdhocTask;
 use App\Models\BuhTaskLog;
 use App\Models\Employee;
 use App\Models\WorkClockSegment;
+use App\Models\WorkGapLabel;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -51,7 +52,9 @@ class DayPhoto
     {
         $from = self::dayStart($day);
 
-        return $this->day($this->load([(int) $employee->id], $from)[$employee->id] ?? [], $from);
+        $id = (int) $employee->id;
+
+        return $this->day($this->load([$id], $from)[$id] ?? [], $from, $this->labels([$id], $from)[$id] ?? []);
     }
 
     /** Полночь дня по Бишкеку. */
@@ -60,11 +63,40 @@ class DayPhoto
         return $day->setTimezone(self::TIMEZONE)->startOfDay();
     }
 
-    /** Итог и лента дня одного человека из его отрезков (см. load). */
-    public function day(array $pieces, CarbonImmutable $from): array
+    /** Итог и лента дня одного человека из его отрезков (см. load) и подписей пробелов (labels). */
+    public function day(array $pieces, CarbonImmutable $from, array $labels = []): array
     {
-        return $this->summarize($pieces, $from)
-            + (new DayFeed($pieces, $from->getTimestamp()))->build();
+        return $this->summarize($pieces, $from, labels: $labels)
+            + (new DayFeed($pieces, $from->getTimestamp(), labels: $labels))->build();
+    }
+
+    /**
+     * Подписи пробелов за [from, to) по людям, одним запросом (этап 4).
+     *
+     * @param int[]|null $employeeIds чьи; null значит вся фирма
+     * @return array<int, array<int, array{start: int, end: int, label: string}>>
+     */
+    public function labels(?array $employeeIds, CarbonImmutable $from, ?CarbonImmutable $to = null): array
+    {
+        if ($employeeIds === []) {
+            return [];
+        }
+
+        $to ??= $from->addDay();
+        $out  = [];
+
+        $rows = WorkGapLabel::query()
+            ->when($employeeIds !== null, fn ($q) => $q->whereIn('employee_id', $employeeIds))
+            ->where('started_at', '<', $to->utc())
+            ->where('ended_at', '>', $from->utc())
+            ->toBase()
+            ->get(['employee_id', 'started_at', 'ended_at', 'label']);
+
+        foreach ($rows as $r) {
+            $out[(int) $r->employee_id][] = ['start' => self::utc($r->started_at), 'end' => self::utc($r->ended_at), 'label' => $r->label];
+        }
+
+        return $out;
     }
 
     /**
@@ -159,8 +191,12 @@ class DayPhoto
             (int) substr($value, 5, 2), (int) substr($value, 8, 2), (int) substr($value, 0, 4));
     }
 
-    /** Итог дня из обрезанных отрезков. $withRows: разбивка по задачам, экрану команды не нужна. */
-    public function summarize(array $pieces, CarbonImmutable $from, bool $withRows = true): array
+    /**
+     * Итог дня из обрезанных отрезков. $withRows: разбивка по задачам, экрану команды не нужна.
+     * $labels: подписи пробелов. Подписанное время уходит из «Не учтено» в «Прочую работу»
+     * или «Обед» (этап 4).
+     */
+    public function summarize(array $pieces, CarbonImmutable $from, bool $withRows = true, array $labels = []): array
     {
         $worked  = array_values(array_filter($pieces, fn ($p) => $p['reason'] !== WorkClockSegment::END_AUTO_STOP));
         $stopped = array_values(array_filter($pieces, fn ($p) => $p['reason'] === WorkClockSegment::END_AUTO_STOP));
@@ -174,7 +210,6 @@ class DayPhoto
 
         $first = $starts ? min($starts) : null;
         $last  = $ends ? max($ends) : null;
-        $span  = $first !== null && $last > $first ? $last - $first : 0;
 
         $rows = [];
         foreach ($withRows ? $pieces : [] as $p) {
@@ -207,17 +242,79 @@ class DayPhoto
 
         $at = fn (?int $ts) => $ts === null ? null : CarbonImmutable::createFromTimestamp($ts, self::TIMEZONE);
 
+        // Пробелы внутри рамки дня и чем из них подписано
+        $gaps    = $first !== null ? self::gaps($worked, $first, $last) : [];
+        $missing = array_sum(array_map(fn ($g) => $g[1] - $g[0], $gaps));
+        $signed  = self::signed($gaps, $labels);
+
         return [
             'day'          => $from,
             'recorded'     => $recorded,
             'first'        => $at($first),
             'last'         => $at($last),
-            'unrecorded'   => max(0, $span - $this->unionSeconds($worked, $first, $last)),
+            'unrecorded'   => max(0, $missing - $signed['other'] - $signed['lunch']),
+            'other'        => $signed['other'],
+            'lunch'        => $signed['lunch'],
             'stopped'      => array_sum(array_map(fn ($p) => $p['end'] - $p['start'], $stopped)),
             'stoppedCount' => count($stopped),
             'running'      => (bool) array_filter($pieces, fn ($p) => $p['reason'] === self::RUNNING),
             'rows'         => array_map(fn ($r) => $r + ['firstAt' => $at($r['first'])], $rows),
         ];
+    }
+
+    /**
+     * Пробелы между отрезками внутри рамки [first, last]: где таймер не шёл.
+     *
+     * @return array<int, array{0: int, 1: int}>
+     */
+    public static function gaps(array $pieces, int $first, int $last): array
+    {
+        usort($pieces, fn ($a, $b) => $a['start'] <=> $b['start']);
+
+        $gaps   = [];
+        $cursor = $first;
+
+        foreach ($pieces as $p) {
+            $start = max($p['start'], $first);
+            $end   = min($p['end'], $last);
+
+            if ($start > $cursor) {
+                $gaps[] = [$cursor, $start];
+            }
+
+            $cursor = max($cursor, $end);
+        }
+
+        if ($last > $cursor) {
+            $gaps[] = [$cursor, $last];
+        }
+
+        return $gaps;
+    }
+
+    /**
+     * Сколько из пробелов подписано: обед отдельно, остальное «Прочая работа». Считается
+     * пересечение подписи с пробелом: если позже в пробел лёг отрезок, подпись его не задвоит.
+     *
+     * @return array{other: int, lunch: int}
+     */
+    public static function signed(array $gaps, array $labels): array
+    {
+        $out = ['other' => 0, 'lunch' => 0];
+
+        foreach ($labels as $l) {
+            $kind = WorkGapLabel::isLunch($l['label']) ? 'lunch' : 'other';
+
+            foreach ($gaps as [$a, $b]) {
+                $overlap = min($b, $l['end']) - max($a, $l['start']);
+
+                if ($overlap > 0) {
+                    $out[$kind] += $overlap;
+                }
+            }
+        }
+
+        return $out;
     }
 
     /**

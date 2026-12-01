@@ -45,6 +45,12 @@
                     @if ($teamRange['before'] !== null)
                         <span class="text-slate-400">· {{ $prev }} {{ $teamRange['before'] }}%</span>
                     @endif
+                    @if ($teamRange['trust'] !== null)
+                        <span class="text-slate-400">·</span>
+                        <span title="Какая часть рабочего времени объяснена таймером или подписью пробела. Обед не в счёт." data-trust>
+                            объяснено <span class="font-semibold text-slate-800">{{ $teamRange['trust'] }}%</span> рабочего времени
+                        </span>
+                    @endif
                 </p>
             @endif
         </div>
@@ -58,6 +64,7 @@
                         <th class="py-2 pr-4 text-right font-medium">Записано</th>
                         <th class="py-2 pr-4 text-right font-medium">Доля нормы</th>
                         <th class="py-2 pr-4 text-right font-medium">Не учтено</th>
+                        <th class="py-2 pr-4 text-right font-medium">Объяснено</th>
                         <th class="py-2 pr-5 text-right font-medium">Дней с таймером</th>
                     </tr>
                 </thead>
@@ -79,6 +86,9 @@
                             </td>
                             <td class="py-2.5 pr-4 text-right whitespace-nowrap">
                                 <p class="font-semibold tabular-nums text-slate-800">{{ Page::duration($r['recorded']) }}</p>
+                                @if ($r['other'] > 0)
+                                    <p class="text-xs text-slate-500" data-other>прочая {{ Page::duration($r['other']) }}</p>
+                                @endif
                                 @if ($r['running'])
                                     <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">идёт</span>
                                 @endif
@@ -96,6 +106,8 @@
                                 @endif
                             </td>
                             <td class="py-2.5 pr-4 text-right whitespace-nowrap tabular-nums text-slate-600">{{ Page::duration($r['unrecorded']) }}</td>
+                            <td class="py-2.5 pr-4 text-right whitespace-nowrap tabular-nums text-slate-600"
+                                title="Какая часть рабочего времени объяснена таймером или подписью пробела">{{ $r['trust'] !== null ? $r['trust'] . '%' : '' }}</td>
                             <td class="py-2.5 pr-5 text-right whitespace-nowrap tabular-nums text-slate-600">{{ $r['worked'] }}</td>
                         </tr>
                     @endforeach
@@ -103,16 +115,13 @@
             </table>
         </div>
 
-        <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 px-5 pt-3 text-xs text-slate-500" data-cells-legend>
+        <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 px-5 pb-2 pt-3 text-xs text-slate-500" data-cells-legend>
             @foreach (['high' => 'от 80% нормы', 'mid' => '50–79%', 'low' => 'меньше 50%', 'none' => 'будний без таймера', 'extra' => 'работа в выходной', 'off' => 'выходной'] as $level => $label)
                 <span class="inline-flex items-center gap-1.5">
                     <span class="inline-block h-3 w-3 rounded-sm" style="{{ $cellStyle[$level] }}"></span>{{ $label }}
                 </span>
             @endforeach
         </div>
-        <p class="px-5 pb-2 pt-2 text-xs text-slate-400">
-            Норма 8 ч в будни, со дня, когда человека завели в системе. Таймер включают не на всё, поэтому это доля записанного, а не сколько человек работал.
-        </p>
     @endif
 
     @if (count($teamRange['idle']) > 0)

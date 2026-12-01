@@ -147,6 +147,7 @@ Route::middleware('auth:employee')->group(function () {
     // «Фото рабочего дня»: день человека по таймеру. Пока видит только вендор, сотрудникам
     // по флагу фирмы. Проверка в контроллере.
     Route::get('/work-photo', [WorkPhotoController::class, 'index'])->name('work-photo.index');
+    Route::post('/work-photo/gaps', [WorkPhotoController::class, 'label'])->name('work-photo.label');
 
     // Закрытие месяца: только чтение. Видят вендор и руководитель по флагу фирмы, проверка
     // в контроллере. Карточка клиента отдельным запросом по клику.

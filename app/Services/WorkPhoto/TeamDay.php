@@ -32,6 +32,7 @@ class TeamDay
         $photo  = new DayPhoto($this->now);
         $from   = DayPhoto::dayStart($day);
         $pieces = $photo->load($circle, $from);
+        $labels = $photo->labels($circle, $from);
 
         $people = self::people($circle, array_keys($pieces));
         $hours  = DayFeed::hourRange(array_merge([], ...array_values($pieces)), $from->getTimestamp());
@@ -48,13 +49,16 @@ class TeamDay
                 continue;
             }
 
-            $sum = $photo->summarize($mine, $from, withRows: false);
-            $bar = (new DayFeed($mine, $from->getTimestamp(), $hours))->bar();
+            $signs = $labels[$person->id] ?? [];
+            $sum   = $photo->summarize($mine, $from, withRows: false, labels: $signs);
+            $bar   = (new DayFeed($mine, $from->getTimestamp(), $hours, $signs))->bar();
 
             $rows[] = [
                 'employee'   => $person,
                 'recorded'   => $sum['recorded'],
                 'unrecorded' => $sum['unrecorded'],
+                'other'      => $sum['other'],
+                'lunch'      => $sum['lunch'],
                 'first'      => $sum['first'],
                 'last'       => $sum['last'],
                 'running'    => $sum['running'],

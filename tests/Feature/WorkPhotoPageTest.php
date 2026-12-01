@@ -13,6 +13,7 @@ use App\Models\Role;
 use App\Models\Service;
 use App\Models\Tenant;
 use App\Models\WorkClockSegment;
+use App\Models\WorkGapLabel;
 use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\GroupColors;
 use App\Services\WorkPhoto\PeopleCircle;
@@ -246,7 +247,7 @@ class WorkPhotoPageTest extends TestCase
         DB::disableQueryLog();
 
         $this->assertCount(40, $photo['rows']);
-        $this->assertLessThanOrEqual(3, $queries, 'отрезки, плановые и внеплановые задачи, по одному запросу');
+        $this->assertLessThanOrEqual(4, $queries, 'отрезки, плановые и внеплановые задачи, подписи пробелов, по одному запросу');
     }
 
     // ── Лента, полоса, раскладки (этап 2б) ────────────────────────────────
@@ -525,7 +526,7 @@ class WorkPhotoPageTest extends TestCase
         DB::disableQueryLog();
 
         $this->assertCount(8, $team['rows']);
-        $this->assertLessThanOrEqual(4, $queries, 'отрезки, две таблицы задач, люди');
+        $this->assertLessThanOrEqual(5, $queries, 'отрезки, две таблицы задач, подписи, люди');
     }
 
     public function test_bad_or_future_date_falls_back_to_today(): void
@@ -648,7 +649,7 @@ class WorkPhotoPageTest extends TestCase
         DB::disableQueryLog();
 
         $this->assertSame(20 * 30 * 60, $month['recorded']);
-        $this->assertLessThanOrEqual(3, $queries, 'отрезки и две таблицы задач');
+        $this->assertLessThanOrEqual(4, $queries, 'отрезки, две таблицы задач, подписи');
     }
 
     public function test_week_page_switches_and_walks_back_to_the_first_week(): void
@@ -802,7 +803,7 @@ class WorkPhotoPageTest extends TestCase
         $queries = count(DB::getQueryLog());
         DB::disableQueryLog();
         $this->assertCount(7, $team['rows']);
-        $this->assertLessThanOrEqual(4, $queries, 'отрезки, две таблицы задач, люди');
+        $this->assertLessThanOrEqual(5, $queries, 'отрезки, две таблицы задач, подписи, люди');
 
         $this->actingAs($manager, 'employee')->get(route('work-photo.index', ['period' => 'week']))
             ->assertOk()
@@ -821,6 +822,138 @@ class WorkPhotoPageTest extends TestCase
             ->assertOk()
             ->assertSee($this->accountant->full_name . ' · неделя 30 ноября – 6 декабря')
             ->assertSee(route('work-photo.index', ['period' => 'week']));
+    }
+
+    // ── Этап 4: подписи пробелов ──────────────────────────────────────────
+
+    public function test_signed_gaps_move_from_unrecorded_to_other_work_and_lunch(): void
+    {
+        $a = $this->planned('Выписки', 'Банк, касса, платежи');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');   // 09:00–10:00
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 06:00:00', 'paused');   // пробел 10:00–11:00
+        $this->segment($a, '2026-11-30 07:30:00', '2026-11-30 08:00:00', 'paused');   // пробел 12:00–13:30
+        $this->label('2026-11-30 04:00:00', '2026-11-30 05:00:00', 'calls');
+        $this->label('2026-11-30 06:00:00', '2026-11-30 07:30:00', 'lunch');
+
+        $day = $this->photo('2026-11-30');
+
+        $this->assertSame(2 * 3600 + 1800, $day['recorded']);
+        $this->assertSame(3600, $day['other']);
+        $this->assertSame(5400, $day['lunch']);
+        $this->assertSame(0, $day['unrecorded']);
+
+        $gaps = array_values(array_filter($day['feed'], fn ($r) => $r['type'] === 'gap'));
+        $this->assertSame(['calls', 'lunch'], array_column($gaps, 'label'));
+        $this->assertSame(['other', 'lunch'], array_values(array_column(array_filter($day['bar']['blocks'], fn ($b) => in_array($b['kind'], ['other', 'lunch'])), 'kind')));
+        $this->assertContains('Звонки и переписка', array_column($day['byGroup'], 'name'), 'прочая работа в «на что ушло время»');
+        $this->assertNotContains('Обед', array_column($day['byGroup'], 'name'));
+
+        // Доля нормы: таймер и прочая работа, обед нет
+        $week = (new PeriodPhoto(CarbonImmutable::now()))->build($this->accountant, PeriodPhoto::WEEK, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $this->assertSame((int) round((2.5 * 3600 + 3600) / (8 * 3600) * 100), $week['days'][0]['percent']);
+        $this->assertSame(3600, $week['other']);
+        $this->assertSame(5400, $week['lunch']);
+    }
+
+    public function test_label_counts_only_where_the_gap_still_is(): void
+    {
+        $a = $this->planned('Выписки');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($a, '2026-11-30 06:00:00', '2026-11-30 07:00:00', 'paused');
+        $this->label('2026-11-30 04:00:00', '2026-11-30 06:00:00', 'meeting');
+        // Потом в подписанный пробел легла работа на полчаса
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 05:30:00', 'paused');
+
+        $day = $this->photo('2026-11-30');
+
+        $this->assertSame(2 * 3600 + 1800, $day['recorded']);
+        $this->assertSame(3600 + 1800, $day['other'], 'полчаса таймера не задвоились');
+        $this->assertSame(0, $day['unrecorded']);
+    }
+
+    public function test_person_labels_own_gap_and_can_take_it_back(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $a = $this->planned('Выписки');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 06:00:00', 'paused');
+
+        $gap = ['date' => '2026-11-30', 'start' => strtotime('2026-11-30 04:00:00 UTC'), 'end' => strtotime('2026-11-30 05:00:00 UTC')];
+
+        $page = $this->actingAs($this->accountant, 'employee')->get(route('work-photo.index', ['date' => '2026-11-30']));
+        $page->assertOk()->assertSee('Чем вы были заняты?')->assertSee('data-gap-buttons', false);
+
+        $this->actingAs($this->accountant, 'employee')
+            ->from(route('work-photo.index', ['date' => '2026-11-30']))
+            ->post(route('work-photo.label'), $gap + ['label' => 'lunch'])
+            ->assertRedirect(route('work-photo.index', ['date' => '2026-11-30']) . '#gap-' . $gap['start']);
+
+        $this->assertSame(3600, $this->photo('2026-11-30')['lunch']);
+
+        // Другая кнопка заменяет подпись, пустая снимает
+        $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), $gap + ['label' => 'waiting']);
+        $this->assertSame(1, WorkGapLabel::count());
+        $this->assertSame(3600, $this->photo('2026-11-30')['other']);
+
+        $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), $gap + ['label' => '']);
+        $this->assertSame(0, WorkGapLabel::count());
+        $this->assertSame(3600, $this->photo('2026-11-30')['unrecorded']);
+
+        // Выдуманный промежуток и чужая кнопка не проходят
+        $this->actingAs($this->accountant, 'employee')
+            ->post(route('work-photo.label'), ['start' => $gap['start'] + 60] + $gap + ['label' => 'lunch'])->assertStatus(422);
+        $this->actingAs($this->accountant, 'employee')
+            ->post(route('work-photo.label'), $gap + ['label' => 'vacation'])->assertSessionHasErrors('label');
+    }
+
+    public function test_manager_sees_label_but_cannot_set_it_for_someone(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $manager = $this->employee(Role::MANAGER);
+        $a = $this->planned('Выписки');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($a, '2026-11-30 05:00:00', '2026-11-30 06:00:00', 'paused');
+        $this->label('2026-11-30 04:00:00', '2026-11-30 05:00:00', 'meeting');
+
+        $this->actingAs($manager, 'employee')
+            ->get(route('work-photo.index', ['employee' => $this->accountant->id, 'date' => '2026-11-30']))
+            ->assertOk()->assertSee('Совещание')->assertDontSee('data-gap-buttons', false);
+
+        // Его собственный день этого пробела не знает
+        $this->actingAs($manager, 'employee')->post(route('work-photo.label'), [
+            'date' => '2026-11-30', 'start' => strtotime('2026-11-30 04:00:00 UTC'), 'end' => strtotime('2026-11-30 05:00:00 UTC'), 'label' => 'lunch',
+        ])->assertStatus(422);
+
+        $this->tenant->setWorkPhotoEnabled(false);
+        $this->actingAs($this->accountant->fresh(), 'employee')->post(route('work-photo.label'), [
+            'date' => '2026-11-30', 'start' => 1, 'end' => 2, 'label' => 'lunch',
+        ])->assertNotFound();
+    }
+
+    public function test_label_on_a_remembered_day_reaches_team_month_and_trust(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $a = $this->planned('Выписки');
+        $this->segment($a, '2026-11-28 03:00:00', '2026-11-28 04:00:00', 'paused');   // суббота, день в памяти
+        $this->segment($a, '2026-11-28 05:00:00', '2026-11-28 06:00:00', 'paused');
+
+        $team = fn () => collect((new TeamPeriod(CarbonImmutable::now()))
+            ->build(null, PeriodPhoto::MONTH, CarbonImmutable::parse('2026-11-28', DayPhoto::TIMEZONE))['rows'])
+            ->first(fn ($r) => $r['employee']->id === $this->accountant->id);
+
+        $this->assertSame(0, $team()['other']);
+        $this->assertSame(67, $team()['trust'], '2 ч из 3');
+
+        $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), [
+            'date' => '2026-11-28', 'start' => strtotime('2026-11-28 04:00:00 UTC'), 'end' => strtotime('2026-11-28 05:00:00 UTC'), 'label' => 'calls',
+        ])->assertRedirect();
+
+        $this->assertSame(3600, $team()['other'], 'память дня сброшена');
+        $this->assertSame(100, $team()['trust']);
+
+        $this->actingAs($this->employee(Role::MANAGER), 'employee')
+            ->get(route('work-photo.index', ['period' => 'month', 'date' => '2026-11-28']))
+            ->assertOk()->assertSee('прочая 1 ч 00 мин')->assertSee('data-trust', false);
     }
 
     public function test_header_timer_leads_to_own_day_when_page_is_open(): void
@@ -842,6 +975,11 @@ class WorkPhotoPageTest extends TestCase
     {
         return (new DayPhoto(CarbonImmutable::now()))
             ->build($this->accountant, CarbonImmutable::parse($day, DayPhoto::TIMEZONE));
+    }
+
+    private function label(string $start, string $end, string $label): void
+    {
+        WorkGapLabel::create(['employee_id' => $this->accountant->id, 'started_at' => $start, 'ended_at' => $end, 'label' => $label]);
     }
 
     private function asVendor()

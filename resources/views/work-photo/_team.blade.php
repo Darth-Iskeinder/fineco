@@ -50,6 +50,9 @@
                             </td>
                             <td class="py-2.5 pr-4 text-right whitespace-nowrap">
                                 <p class="font-semibold tabular-nums text-slate-800">{{ Page::duration($r['recorded']) }}</p>
+                                @if ($r['other'] > 0)
+                                    <p class="text-xs text-slate-500" data-other>прочая {{ Page::duration($r['other']) }}</p>
+                                @endif
                                 @if ($r['running'])
                                     <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">идёт</span>
                                 @endif

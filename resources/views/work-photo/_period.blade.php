@@ -19,9 +19,14 @@
             <div class="rounded-xl bg-emerald-50 px-3 py-2">
                 <p class="text-xs text-emerald-700">Записано по таймеру</p>
                 <p class="text-xl font-semibold text-emerald-700" data-recorded>{{ Page::duration($range['recorded']) }}</p>
-                @if ($range['running'])
-                    <p class="text-xs text-emerald-700">таймер идёт сейчас</p>
-                @endif
+                <p class="text-xs text-emerald-700">
+                    {{ $range['running'] ? 'таймер идёт сейчас' : 'в среднем ' . Page::duration(intdiv($range['recorded'], $range['worked'])) . ' за день с таймером' }}
+                </p>
+            </div>
+            <div class="rounded-xl bg-slate-50 px-3 py-2" data-other>
+                <p class="text-xs text-slate-600">Прочая работа</p>
+                <p class="text-xl font-semibold text-slate-700">{{ Page::duration($range['other']) }}</p>
+                <p class="text-xs text-slate-400">звонки, совещания, ожидание</p>
             </div>
             <div class="rounded-xl bg-slate-50 px-3 py-2" data-norm>
                 <p class="text-xs text-slate-600">Доля от нормы</p>
@@ -41,12 +46,9 @@
             <div class="rounded-xl bg-slate-50 px-3 py-2">
                 <p class="text-xs text-slate-600">Не учтено</p>
                 <p class="text-xl font-semibold text-slate-700" data-unrecorded>{{ Page::duration($range['unrecorded']) }}</p>
-                <p class="text-xs text-slate-400">между первым стартом и последней остановкой</p>
-            </div>
-            <div class="rounded-xl bg-slate-50 px-3 py-2">
-                <p class="text-xs text-slate-600">В среднем за день с таймером</p>
-                <p class="text-xl font-semibold text-slate-700">{{ Page::duration(intdiv($range['recorded'], $range['worked'])) }}</p>
-                <p class="text-xs text-slate-400">{{ Words::plural($range['worked'], ['день', 'дня', 'дней']) }} с таймером</p>
+                <p class="text-xs text-slate-400">
+                    {{ Words::plural($range['worked'], ['день', 'дня', 'дней']) }} с таймером@if ($range['lunch'] > 0), обед {{ Page::duration($range['lunch']) }}@endif
+                </p>
             </div>
         </div>
 
@@ -56,10 +58,6 @@
                 Эти {{ Page::duration($range['stopped']) }} в «Записано» не вошли.
             </p>
         @endif
-
-        <p class="mt-3 text-xs text-slate-400">
-            Норма 8 ч в будни, сегодня считается до текущего часа. Таймер включают не на всё, поэтому это доля записанного, а не сколько человек работал.
-        </p>
     @endif
 </div>
 

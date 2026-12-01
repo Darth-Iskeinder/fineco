@@ -37,9 +37,6 @@
                 <a href="{{ $url(['employee' => null, 'view' => null]) }}" class="text-sm text-indigo-600 hover:text-indigo-800" data-back>← Команда</a>
             @endif
             <h2 class="text-lg font-semibold text-slate-900">{{ $title }}</h2>
-            <p class="text-sm text-slate-500">
-                Время по таймеру БухЗадачника. Пробелы между задачами не упрёк: таймер включают не на всё.
-            </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
@@ -92,7 +89,7 @@
     @elseif ($range !== null)
         @include('work-photo._period', ['range' => $range, 'url' => $url])
     @else
-        @include('work-photo._day', ['photo' => $photo, 'isToday' => $isToday, 'norm' => $norm])
+        @include('work-photo._day', ['photo' => $photo, 'isToday' => $isToday, 'norm' => $norm, 'canLabel' => $canLabel])
     @endif
 </div>
 @endsection

@@ -58,7 +58,7 @@ class TeamPeriod
         foreach ($people as $person) {
             $mine  = $days[$person->id] ?? [];
             $hired = WorkNorm::employment($person);
-            $row   = ['employee' => $person, 'recorded' => 0, 'unrecorded' => 0, 'stopped' => 0,
+            $row   = ['employee' => $person, 'recorded' => 0, 'unrecorded' => 0, 'other' => 0, 'lunch' => 0, 'stopped' => 0,
                 'stoppedCount' => 0, 'norm' => 0, 'worked' => 0, 'running' => false, 'cells' => []];
 
             foreach ($calendar as $ts => $d) {
@@ -71,6 +71,8 @@ class TeamPeriod
                 if ($s !== null) {
                     $row['recorded']     += $s['recorded'];
                     $row['unrecorded']   += $s['unrecorded'];
+                    $row['other']        += $s['other'];
+                    $row['lunch']        += $s['lunch'];
                     $row['stopped']      += $s['stopped'];
                     $row['stoppedCount'] += $s['stoppedCount'];
                     $row['running']       = $row['running'] || $s['running'];
@@ -84,7 +86,8 @@ class TeamPeriod
                 continue;
             }
 
-            $row['percent'] = WorkNorm::percent($row['recorded'], $row['norm']);
+            $row['percent'] = WorkNorm::percent($row['recorded'] + $row['other'], $row['norm']);
+            $row['trust']   = self::trust($row);
             $row['before']  = $compare !== null ? ($compare[$person->id] ?? null) : null;
             $rows[]         = $row;
         }
@@ -92,6 +95,7 @@ class TeamPeriod
         usort($rows, fn ($a, $b) => [$b['recorded'], $a['employee']->full_name] <=> [$a['recorded'], $b['employee']->full_name]);
 
         $recorded = array_sum(array_column($rows, 'recorded'));
+        $other    = array_sum(array_column($rows, 'other'));
         $norm     = array_sum(array_column($rows, 'norm'));
 
         return [
@@ -101,7 +105,9 @@ class TeamPeriod
             'rows'     => $rows,
             'idle'     => $idle,
             'total'    => $recorded,
-            'percent'  => WorkNorm::percent($recorded, $norm),
+            'other'    => $other,
+            'percent'  => WorkNorm::percent($recorded + $other, $norm),
+            'trust'    => self::trust(['recorded' => $recorded, 'other' => $other, 'unrecorded' => array_sum(array_column($rows, 'unrecorded'))]),
             'before'   => $compare !== null ? WorkNorm::percent(array_sum(array_column($compare, 'recorded')), array_sum(array_column($compare, 'norm'))) : null,
             'compare'  => $compare !== null,
             'prevStart' => $prevStart,
@@ -200,16 +206,19 @@ class TeamPeriod
     /** Итоги дней всей фирмы из отрезков: полночь дня => сотрудник => цифры. */
     private function compute(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $photo = new DayPhoto($this->now);
-        $out   = [];
+        $photo  = new DayPhoto($this->now);
+        $labels = $photo->labels(null, $from, $to);
+        $out    = [];
 
         foreach ($photo->load(null, $from, $to) as $employeeId => $pieces) {
             foreach (PeriodPhoto::byDay($pieces, $from, $to) as $ts => $list) {
-                $sum = $photo->summarize($list, $from, withRows: false);
+                $sum = $photo->summarize($list, $from, withRows: false, labels: $labels[$employeeId] ?? []);
 
                 $out[$ts][(int) $employeeId] = [
                     'recorded'     => $sum['recorded'],
                     'unrecorded'   => $sum['unrecorded'],
+                    'other'        => $sum['other'],
+                    'lunch'        => $sum['lunch'],
                     'stopped'      => $sum['stopped'],
                     'stoppedCount' => $sum['stoppedCount'],
                     'running'      => $sum['running'],
@@ -220,14 +229,20 @@ class TeamPeriod
         return $out;
     }
 
-    /** Ключ итогов дня фирмы. v1 сменить, если поменяется состав итога. */
+    /** Ключ итогов дня фирмы. Версию сменить, если поменяется состав итога (v2: подписи пробелов). */
+    public static function forget(CarbonImmutable $day): void
+    {
+        Cache::forget(self::cacheKey(DayPhoto::dayStart($day)));
+    }
+
+    /** Ключ итогов дня фирмы. */
     private static function cacheKey(CarbonImmutable $day): string
     {
-        return 'work-photo:day:v1:' . TenantContext::id() . ':' . $day->format('Y-m-d');
+        return 'work-photo:day:v2:' . TenantContext::id() . ':' . $day->format('Y-m-d');
     }
 
     /**
-     * Записано и норма каждого за прошлый период, для сравнения.
+     * Записано (таймер и прочая работа) и норма каждого за прошлый период, для сравнения.
      *
      * @return array<int, array{recorded: int, norm: int, percent: ?int}>
      */
@@ -245,17 +260,30 @@ class TeamPeriod
                 $norm += WorkNorm::forDay($d, $this->now, $hired);
             }
 
-            $recorded = array_sum(array_column($days[$person->id] ?? [], 'recorded'));
+            $recorded = array_sum(array_column($days[$person->id] ?? [], 'recorded'))
+                + array_sum(array_column($days[$person->id] ?? [], 'other'));
             $out[$person->id] = ['recorded' => $recorded, 'norm' => $norm, 'percent' => WorkNorm::percent($recorded, $norm)];
         }
 
         return $out;
     }
 
+    /**
+     * «Насколько верить цифрам»: какая часть рабочего промежутка чем-то объяснена, таймером
+     * или подписью. Обед не в счёт ни туда, ни сюда. null, если промежутка не было.
+     */
+    public static function trust(array $s): ?int
+    {
+        $explained = $s['recorded'] + $s['other'];
+        $whole     = $explained + $s['unrecorded'];
+
+        return $whole > 0 ? (int) round($explained / $whole * 100) : null;
+    }
+
     /** Клетка дня в строке человека: насколько день записан. */
     private function cell(CarbonImmutable $day, ?array $s, int $norm): array
     {
-        $percent = $s !== null ? WorkNorm::percent($s['recorded'], $norm) : null;
+        $percent = $s !== null ? WorkNorm::percent($s['recorded'] + $s['other'], $norm) : null;
 
         $level = match (true) {
             $s === null && $norm === 0 => 'off',      // выходной или ещё не работал

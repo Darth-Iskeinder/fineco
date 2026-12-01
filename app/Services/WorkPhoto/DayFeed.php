@@ -3,6 +3,7 @@
 namespace App\Services\WorkPhoto;
 
 use App\Models\WorkClockSegment;
+use App\Models\WorkGapLabel;
 
 /**
  * Как день выглядит на экране: лента по времени, полоса «День по часам», раскладки по клиентам
@@ -25,21 +26,21 @@ class DayFeed
 
     private const DAY_TO_HOUR = 18;
 
-    /**
-     * @param array $pieces отрезки дня: start, end (метки времени), reason, task (key, name, client, url, group, adhoc)
-     * @param int   $dayStart полночь дня по Бишкеку, метка времени
-     */
     /** Сдвиг Бишкека от UTC в этот день: форматировать время без Carbon на каждую строку. */
     private readonly int $offset;
 
     /**
-     * @param int[]|null $hours [с, до] часов для полосы. Экран команды задаёт общий диапазон,
-     *                          чтобы часы у всех людей стояли друг под другом.
+     * @param array      $pieces   отрезки дня: start, end (метки времени), reason, task (key, name, client, url, group, adhoc)
+     * @param int        $dayStart полночь дня по Бишкеку, метка времени
+     * @param int[]|null $hours    [с, до] часов для полосы. Экран команды задаёт общий диапазон,
+     *                             чтобы часы у всех людей стояли друг под другом
+     * @param array      $labels   подписи пробелов (DayPhoto::labels): start, end, label
      */
     public function __construct(
         private readonly array $pieces,
         private readonly int $dayStart,
         private readonly ?array $hours = null,
+        private readonly array $labels = [],
     ) {
         $this->offset = (new \DateTimeZone(DayPhoto::TIMEZONE))->getOffset(new \DateTimeImmutable('@' . $dayStart));
     }
@@ -88,11 +89,20 @@ class DayFeed
 
         $worked = array_filter($pieces, fn ($p) => !$this->isStopped($p));
 
+        // Подписанные пробелы, кроме обеда, тоже «на что ушло время»: звонки, совещания
+        $signed = [];
+        foreach ($feed as $row) {
+            if ($row['type'] === 'gap' && $row['label'] !== null && !WorkGapLabel::isLunch($row['label'])) {
+                $signed[] = ['start' => $row['start'], 'end' => $row['end'], 'name' => $row['labelName']];
+            }
+        }
+
         return [
             'feed'     => $feed,
             'bar'      => $this->drawBar($pieces, $feed),
             'byClient' => $this->share($worked, fn ($p) => ['name' => $p['task']['client'] ?? 'Без клиента', 'color' => null]),
-            'byGroup'  => $this->share($worked, fn ($p) => ['name' => $p['row']['group'], 'color' => $p['row']['color']]),
+            'byGroup'  => $this->share(array_merge($worked, $signed),
+                fn ($p) => isset($p['name']) ? ['name' => $p['name'], 'color' => WorkGapLabel::OTHER_COLOR] : ['name' => $p['row']['group'], 'color' => $p['row']['color']]),
         ];
     }
 
@@ -122,8 +132,10 @@ class DayFeed
         foreach ($pieces as $p) {
             if ($cursor !== null && $p['start'] - $cursor >= self::GAP_SECONDS) {
                 $flush();
+                $label  = $this->labelFor($cursor, $p['start']);
                 $rows[] = ['type' => 'gap', 'start' => $cursor, 'end' => $p['start'],
-                    'from' => $this->clock($cursor), 'to' => $this->clock($p['start']), 'seconds' => $p['start'] - $cursor];
+                    'from' => $this->clock($cursor), 'to' => $this->clock($p['start']), 'seconds' => $p['start'] - $cursor,
+                    'label' => $label, 'labelName' => $label !== null ? WorkGapLabel::LABELS[$label] ?? $label : null];
             }
 
             $row = $p['row'];
@@ -188,8 +200,12 @@ class DayFeed
 
         foreach ($feed as $row) {
             if ($row['type'] === 'gap' && ($at = $place($row['start'], $row['end']))) {
-                $blocks[] = $at + ['kind' => 'gap', 'color' => null,
-                    'title' => 'Не учтено ' . $row['from'] . '–' . $row['to']];
+                $lunch    = $row['label'] !== null && WorkGapLabel::isLunch($row['label']);
+                $blocks[] = $at + match (true) {
+                    $row['label'] === null => ['kind' => 'gap', 'color' => null, 'title' => 'Не учтено ' . $row['from'] . '–' . $row['to']],
+                    $lunch                 => ['kind' => 'lunch', 'color' => WorkGapLabel::LUNCH_COLOR, 'title' => $row['labelName'] . ' ' . $row['from'] . '–' . $row['to']],
+                    default                => ['kind' => 'other', 'color' => WorkGapLabel::OTHER_COLOR, 'title' => $row['labelName'] . ' ' . $row['from'] . '–' . $row['to']],
+                };
             }
         }
 
@@ -212,6 +228,8 @@ class DayFeed
             'blocks'  => $blocks,
             'hours'   => array_map(fn ($h) => sprintf('%02d:00', $h), range($fromHour, $toHour)),
             'gaps'    => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'gap'),
+            'lunch'   => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'lunch'),
+            'other'   => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'other'),
             'stopped' => (bool) array_filter($blocks, fn ($b) => $b['kind'] === 'stopped'),
         ];
     }
@@ -251,6 +269,23 @@ class DayFeed
         $max = $totals ? max(1, $totals[0]['seconds']) : 1;
 
         return array_map(fn ($t) => $t + ['pct' => round($t['seconds'] / $max * 100, 1)], $totals);
+    }
+
+    /** Подпись пробела: та, что перекрывает его больше всех, или никакой. */
+    private function labelFor(int $start, int $end): ?string
+    {
+        $best = null;
+        $most = 0;
+
+        foreach ($this->labels as $l) {
+            $overlap = min($end, $l['end']) - max($start, $l['start']);
+
+            if ($overlap > $most) {
+                [$best, $most] = [$l['label'], $overlap];
+            }
+        }
+
+        return $best;
     }
 
     private function isFast(array $p): bool

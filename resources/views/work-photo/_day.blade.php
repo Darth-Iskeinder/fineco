@@ -1,10 +1,12 @@
-{{-- День одного человека: цифры, полоса, лента, раскладки. Ждёт: $photo, $isToday, $norm (секунды нормы). --}}
+{{-- День одного человека: цифры, полоса, лента, раскладки.
+     Ждёт: $photo, $isToday, $norm (секунды нормы), $canLabel (свой день: можно подписывать пробелы). --}}
 @php
     use App\Http\Controllers\WorkPhotoController as Page;
     use App\Http\Controllers\MicroworldController as Words;
 
     $rows    = $photo['rows'];
-    $percent = \App\Services\WorkPhoto\WorkNorm::percent($photo['recorded'], $norm);
+    $percent = \App\Services\WorkPhoto\WorkNorm::percent($photo['recorded'] + $photo['other'], $norm);
+    $labels  = \App\Models\WorkGapLabel::LABELS;
 @endphp
 
 <div class="rounded-2xl border border-slate-200 bg-white p-5" data-day-card>
@@ -25,6 +27,13 @@
                     <p class="text-xs text-emerald-700">таймер идёт сейчас</p>
                 @endif
             </div>
+            <div class="rounded-xl bg-slate-50 px-3 py-2" data-other>
+                <p class="text-xs text-slate-600">Прочая работа</p>
+                <p class="text-xl font-semibold text-slate-700">{{ Page::duration($photo['other']) }}</p>
+                <p class="text-xs text-slate-400">
+                    {{ $photo['other'] === 0 && $canLabel ? 'подпишите пробелы в ленте ниже' : 'звонки, совещания, ожидание' }}
+                </p>
+            </div>
             <div class="rounded-xl bg-slate-50 px-3 py-2" data-norm>
                 <p class="text-xs text-slate-600">Доля от нормы</p>
                 @if ($percent !== null)
@@ -38,15 +47,11 @@
                 @endif
             </div>
             <div class="rounded-xl bg-slate-50 px-3 py-2">
-                <p class="text-xs text-slate-600">Первый старт и последняя остановка</p>
-                <p class="text-xl font-semibold text-slate-700" data-span>
-                    с {{ $photo['first']->format('H:i') }} до {{ $photo['running'] ? 'сейчас' : $photo['last']->format('H:i') }}
-                </p>
-            </div>
-            <div class="rounded-xl bg-slate-50 px-3 py-2">
-                <p class="text-xs text-slate-600">Не учтено между ними</p>
+                <p class="text-xs text-slate-600">Не учтено</p>
                 <p class="text-xl font-semibold text-slate-700" data-unrecorded>{{ Page::duration($photo['unrecorded']) }}</p>
-                <p class="text-xs text-slate-400">обед, звонки, то, что без таймера</p>
+                <p class="text-xs text-slate-400" data-span>
+                    с {{ $photo['first']->format('H:i') }} до {{ $photo['running'] ? 'сейчас' : $photo['last']->format('H:i') }}@if ($photo['lunch'] > 0), обед {{ Page::duration($photo['lunch']) }}@endif
+                </p>
             </div>
         </div>
 
@@ -81,8 +86,15 @@
         </div>
         <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600" data-legend>
             @foreach ($photo['byGroup'] as $g)
+                @continue(in_array($g['name'], $labels, true)) {{-- подписи пробелов ниже одной строкой «Прочая работа» --}}
                 <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-3 rounded" style="background: {{ $g['color'] }}"></span>{{ $g['name'] }}</span>
             @endforeach
+            @if ($bar['other'])
+                <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-3 rounded" style="background: {{ \App\Models\WorkGapLabel::OTHER_COLOR }}"></span>Прочая работа</span>
+            @endif
+            @if ($bar['lunch'])
+                <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-3 rounded" style="background: {{ \App\Models\WorkGapLabel::LUNCH_COLOR }}"></span>Обед</span>
+            @endif
             @if ($bar['gaps'])
                 <span class="inline-flex items-center gap-1.5"><span class="inline-block h-3 w-3 rounded" style="{{ $hatch }}"></span>Не учтено</span>
             @endif
@@ -100,11 +112,41 @@
             <p class="px-5 pb-2 pt-3 text-sm font-medium text-slate-700">Лента дня</p>
             @foreach ($photo['feed'] as $row)
                 @if ($row['type'] === 'gap')
-                    <div class="flex gap-3 border-t border-slate-100 bg-orange-50 px-5 py-2.5 text-sm" data-feed-gap>
+                    @php
+                        $signed = $row['label'] !== null;
+                        $lunch  = $signed && \App\Models\WorkGapLabel::isLunch($row['label']);
+                        $stripe = $signed ? ($lunch ? \App\Models\WorkGapLabel::LUNCH_COLOR : \App\Models\WorkGapLabel::OTHER_COLOR) : '#FB923C';
+                    @endphp
+                    <div id="gap-{{ $row['start'] }}" @class(['flex gap-3 border-t border-slate-100 px-5 py-2.5 text-sm', 'bg-orange-50' => !$signed])
+                         data-feed-gap="{{ $row['label'] ?? '' }}">
                         <span class="w-24 shrink-0 tabular-nums text-slate-500">{{ $row['from'] }}–{{ $row['to'] }}</span>
-                        <span class="w-1 shrink-0 self-stretch rounded" style="background: #FB923C"></span>
-                        <span class="flex-1 text-orange-800">Не учтено</span>
-                        <span class="shrink-0 tabular-nums text-orange-800">{{ Page::duration($row['seconds']) }}</span>
+                        <span class="w-1 shrink-0 self-stretch rounded" style="background: {{ $stripe }}"></span>
+                        <div class="min-w-0 flex-1">
+                            <p @class(['text-orange-800' => !$signed, 'text-slate-800' => $signed]) x-data>
+                                {{ $signed ? $row['labelName'] : ($canLabel ? 'Не учтено. Чем вы были заняты?' : 'Не учтено') }}
+                                @if ($signed && $canLabel)
+                                    <button type="button" class="ml-2 text-xs text-indigo-600 hover:text-indigo-800"
+                                            @click="$el.closest('[data-feed-gap]').querySelector('[data-gap-buttons]').classList.toggle('hidden')">изменить</button>
+                                @endif
+                            </p>
+                            @if ($canLabel)
+                                {{-- Подпись кнопкой, повторный щелчок снимает. Свободного текста нет. У подписанного
+                                     пробела кнопки спрятаны за «изменить», чтобы лента читалась. --}}
+                                <form method="POST" action="{{ route('work-photo.label') }}" @class(['mt-1.5 flex flex-wrap gap-1.5', 'hidden' => $signed]) data-gap-buttons>
+                                    @csrf
+                                    <input type="hidden" name="date" value="{{ $photo['day']->format('Y-m-d') }}">
+                                    <input type="hidden" name="start" value="{{ $row['start'] }}">
+                                    <input type="hidden" name="end" value="{{ $row['end'] }}">
+                                    @foreach ($labels as $key => $name)
+                                        <button type="submit" name="label" value="{{ $row['label'] === $key ? '' : $key }}"
+                                                @class(['rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                                                        'border-indigo-600 bg-indigo-600 text-white' => $row['label'] === $key,
+                                                        'border-slate-300 bg-white text-slate-700 hover:bg-slate-50' => $row['label'] !== $key])>{{ $name }}</button>
+                                    @endforeach
+                                </form>
+                            @endif
+                        </div>
+                        <span @class(['shrink-0 tabular-nums', 'text-orange-800' => !$signed, 'text-slate-700' => $signed])>{{ Page::duration($row['seconds']) }}</span>
                     </div>
                 @elseif ($row['type'] === 'fast')
                     <div class="border-t border-slate-100" x-data="{ open: false }" data-feed-fast>

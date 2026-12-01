@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Employee;
 use App\Models\Tenant;
+use App\Models\WorkGapLabel;
 use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\PeopleCircle;
 use App\Services\WorkPhoto\PeriodPhoto;
@@ -13,7 +14,10 @@ use App\Services\WorkPhoto\WorkNorm;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 /**
@@ -76,12 +80,65 @@ class WorkPhotoController extends Controller
             'range'    => $range,
             'norm'     => WorkNorm::forDay($day, $now, WorkNorm::employment($employee)),
             'employee' => $employee,
+            'canLabel' => $employee->id === $me->id,
             'day'      => $day,
             'isToday'  => $day->equalTo($today),
             'hasToday' => $period === 'day' ? $day->equalTo($today) : PeriodPhoto::start($period, $day)->equalTo(PeriodPhoto::start($period, $today)),
             'prev'     => $prev,
             'next'     => $next,
         ]);
+    }
+
+    /**
+     * Подписать пробел своего дня кнопкой (этап 4) или снять подпись (пустой label).
+     *
+     * Только свой день: руководитель подпись видит, но поставить за человека не может. Пробел
+     * сверяется с пересчитанным днём, подделать промежуток нельзя. Итог дня в кэше команды
+     * сбрасывается, чтобы неделя и месяц сразу показали подпись.
+     */
+    public function label(Request $request): RedirectResponse
+    {
+        abort_unless(self::visible(), 404);
+
+        $data = $request->validate([
+            'date'  => ['required', 'date_format:Y-m-d'],
+            'start' => ['required', 'integer'],
+            'end'   => ['required', 'integer', 'gt:start'],
+            'label' => ['nullable', Rule::in(array_keys(WorkGapLabel::LABELS))],
+        ]);
+
+        $me    = auth('employee')->user();
+        $now   = CarbonImmutable::now();
+        $today = $now->setTimezone(DayPhoto::TIMEZONE)->startOfDay();
+        $day   = $this->day(new Request(['date' => $data['date']]), $today);
+        $start = (int) $data['start'];
+        $end   = (int) $data['end'];
+
+        $gap = collect((new DayPhoto($now))->build($me, $day)['feed'])
+            ->first(fn ($row) => $row['type'] === 'gap' && $row['start'] === $start && $row['end'] === $end);
+
+        abort_if($gap === null, 422, 'Такого пробела в этом дне нет. Обновите страницу.');
+
+        DB::transaction(function () use ($me, $start, $end, $data) {
+            // Подписи не накладываются: прежняя на этом промежутке уходит
+            WorkGapLabel::where('employee_id', $me->id)
+                ->where('started_at', '<', CarbonImmutable::createFromTimestampUTC($end))
+                ->where('ended_at', '>', CarbonImmutable::createFromTimestampUTC($start))
+                ->delete();
+
+            if ($data['label'] ?? null) {
+                WorkGapLabel::create([
+                    'employee_id' => $me->id,
+                    'started_at'  => CarbonImmutable::createFromTimestampUTC($start),
+                    'ended_at'    => CarbonImmutable::createFromTimestampUTC($end),
+                    'label'       => $data['label'],
+                ]);
+            }
+        });
+
+        TeamPeriod::forget($day);
+
+        return redirect()->to(url()->previous() . '#gap-' . $start);
     }
 
     /** ?period=week|month, иначе день. */
