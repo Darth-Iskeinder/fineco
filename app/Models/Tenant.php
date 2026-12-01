@@ -59,6 +59,9 @@ class Tenant extends Model
     /** «Фото рабочего дня» видят сотрудники фирмы (work-photo:access). */
     public const SETTING_WORK_PHOTO = 'work_photo';
 
+    /** Стоимость часа работы фирмы в сомах, для окупаемости клиентов (вводит руководитель). */
+    public const SETTING_HOUR_COST = 'hour_cost';
+
     protected $fillable = [
         'name', 'slug', 'status', 'plan', 'settings', 'is_template',
         // Профиль фирмы: правится в настройках, уходит в акты и сметы.
@@ -207,6 +210,20 @@ class Tenant extends Model
     public function setWorkPhotoEnabled(bool $enabled): void
     {
         $this->settings = array_merge($this->settings ?? [], [self::SETTING_WORK_PHOTO => $enabled]);
+        $this->save();
+    }
+
+    /** Стоимость часа работы в сомах; null, пока руководитель её не ввёл. */
+    public function hourCost(): ?int
+    {
+        $cost = $this->settings[self::SETTING_HOUR_COST] ?? null;
+
+        return $cost ? (int) $cost : null;
+    }
+
+    public function setHourCost(?int $cost): void
+    {
+        $this->settings = array_merge($this->settings ?? [], [self::SETTING_HOUR_COST => $cost ?: null]);
         $this->save();
     }
 

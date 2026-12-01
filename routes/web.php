@@ -185,6 +185,7 @@ Route::middleware('auth:employee')->group(function () {
     // Страница руководителя (только роль manager, вне системы модулей)
     Route::prefix('dashboard')->name('dashboard.')->middleware('manager')->group(function () {
         Route::get('/', [DashboardController::class, 'index'])->name('index');
+        Route::post('/hour-cost', [DashboardController::class, 'hourCost'])->name('hour-cost');
     });
 
     // Модуль сотрудников

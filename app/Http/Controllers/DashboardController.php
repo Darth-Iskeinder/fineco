@@ -5,13 +5,17 @@ namespace App\Http\Controllers;
 use App\Models\BuhAdhocTask;
 use App\Models\BuhTaskLog;
 use App\Models\Employee;
+use App\Models\Tenant;
 use App\Services\Dashboard\MonthPeople;
 use App\Services\Dashboard\PlannedTask;
 use App\Services\Dashboard\PlannedTaskWalk;
 use App\Services\Microworld\OnTimeRule;
+use App\Services\Settlements\ClientHours;
 use App\Services\Settlements\ClientPayback;
 use App\Services\Settlements\SettlementsAccess;
+use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 
 /**
@@ -26,6 +30,19 @@ class DashboardController extends Controller
 
     /** Статусы «задача ещё у исполнителя» — только они считаются просрочкой (review — нет). */
     private const OPEN_STATUSES = ['pending', 'running', 'paused', 'rework'];
+
+    /**
+     * Стоимость часа фирмы для окупаемости (этап 7 «Фото рабочего дня»). Одна на фирму,
+     * вводит руководитель прямо в блоке. Пустое поле стирает её.
+     */
+    public function hourCost(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['hour_cost' => ['nullable', 'integer', 'min:1', 'max:1000000']]);
+
+        Tenant::findOrFail(TenantContext::id())->setHourCost(isset($data['hour_cost']) ? (int) $data['hour_cost'] : null);
+
+        return redirect()->to(url()->previous() . '#payback');
+    }
 
     private const MONTH_LABELS = [
         1 => 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -313,8 +330,14 @@ class DashboardController extends Controller
 
         // Окупаемость только там, где ведут расчёты с клиентами: без счетов считать не из чего,
         // а смету как источник денег скрыли ещё 15.07.2026.
+        // С декабря 2026 часы окупаемости из отрезков таймера (этап 7 «Фото рабочего дня»)
         $payback = $paybackOn
-            ? (new ClientPayback())->build($paybackByCompany ?? $byCompany, $paybackStart)
+            ? (new ClientPayback())->build(
+                $paybackByCompany ?? $byCompany,
+                $paybackStart,
+                ClientHours::covers($paybackStart) ? (new ClientHours())->month($paybackStart) : null,
+                Tenant::find(TenantContext::id())?->hourCost(),
+            )
                 + ['monthLabel' => self::MONTH_LABELS[$paybackStart->month] . ' ' . $paybackStart->year, 'shifted' => $isCurrent]
             : null;
 

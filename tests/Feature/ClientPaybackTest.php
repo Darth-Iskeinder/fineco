@@ -186,10 +186,120 @@ class ClientPaybackTest extends TestCase
             ->assertSee('Окупаемость');
     }
 
+    // ── Этап 7 «Фото рабочего дня»: честные часы, стоимость часа, кто работал ──
+
+    public function test_december_hours_come_from_timer_segments_with_cost_and_result(): void
+    {
+        $ok    = $this->client('В плюс');
+        $loss  = $this->client('В минус');
+        $free  = $this->client('Без счёта');
+        $a     = $this->manager();
+        $b     = $this->manager();
+
+        $this->invoice($ok, 10000, '2026-12-01', '2026-12-01');
+        $this->invoice($loss, 2000, '2026-12-01', '2026-12-01');
+
+        $this->segment($ok, $a, '2026-12-03 03:00:00', 2 * 3600);
+        $this->segment($ok, $b, '2026-12-04 03:00:00', 3600, 'adhoc');
+        $this->segment($ok, $a, '2026-12-05 03:00:00', 3 * 3600, 'planned', 'auto_stop');   // забытый таймер не в счёт
+        $this->segment($ok, $a, '2026-11-30 03:00:00', 5 * 3600);                           // ноябрь не в счёт
+        $this->segment($loss, $a, '2026-12-10 03:00:00', 4 * 3600);
+        $this->segment($free, $b, '2026-12-11 03:00:00', 3600);
+
+        $hours = (new \App\Services\Settlements\ClientHours())->month(CarbonImmutable::create(2026, 12, 1));
+        $this->assertSame(3 * 3600, $hours[$ok->id]['seconds']);
+        $this->assertSame(3600, $hours[$ok->id]['adhoc']);
+        $this->assertSame([[$a->full_name, 7200], [$b->full_name, 3600]],
+            array_map(fn ($p) => [$p['name'], $p['seconds']], $hours[$ok->id]['people']));
+
+        // Разрез дашборда врёт про часы (общее время задач), берём отрезки
+        $result = (new ClientPayback())->build([
+            $ok->id   => $this->row('В плюс', 20 * 3600, total: 2, pending: 0, withTime: 2),
+            $loss->id => $this->row('В минус', 20 * 3600, total: 1, pending: 0, withTime: 1),
+        ], CarbonImmutable::create(2026, 12, 1), $hours, 1000);
+
+        $this->assertSame(['В минус', 'В плюс'], array_column($result['rated'], 'name'), 'сначала невыгодные');
+        $this->assertSame([4000, 3000], array_column($result['rated'], 'cost'));
+        $this->assertSame([-2000, 7000], array_column($result['rated'], 'result'));
+        $this->assertSame([500, 3333], array_column($result['rated'], 'rate'));
+        $this->assertSame(['Без счёта'], array_column($result['unbilled'], 'name'), 'работали без задач месяца и без счёта');
+        $this->assertSame(-1000, $result['unbilled'][0]['result']);
+        $this->assertSame(8000, $result['summary']['cost']);
+        $this->assertSame(4000, $result['summary']['result']);
+        $this->assertTrue($result['summary']['segments']);
+    }
+
+    public function test_without_hour_cost_there_is_no_result_and_order_is_by_rate(): void
+    {
+        $x = $this->client('Икс');
+        $this->invoice($x, 5000);
+        $result = (new ClientPayback())->build([$x->id => $this->row('Икс', 3600, total: 1, pending: 0, withTime: 1)],
+            CarbonImmutable::create(2026, 10, 1));
+
+        $this->assertNull($result['rated'][0]['cost']);
+        $this->assertNull($result['rated'][0]['result']);
+        $this->assertNull($result['summary']['result']);
+        $this->assertFalse($result['summary']['segments'], 'октябрь считается по задачам, как раньше');
+    }
+
+    public function test_manager_sets_hour_cost_and_sees_result_and_people(): void
+    {
+        Carbon::setTestNow('2027-01-10 10:00:00');
+        $this->tenant->setSettlementsEnabled(true);
+        $this->tenant->save();
+
+        $client  = $this->client('Ромашка');
+        $manager = $this->manager();
+        $this->invoice($client, 15000, '2026-12-01', '2026-12-01');
+        $this->segment($client, $manager, '2026-12-03 03:00:00', 2 * 3600, 'adhoc');
+
+        $this->actingAs($manager, 'employee')->get(route('dashboard.index'))
+            ->assertOk()->assertSee('Стоимость часа работы')->assertDontSee('data-result', false);
+
+        $this->actingAs($manager, 'employee')
+            ->from(route('dashboard.index'))
+            ->post(route('dashboard.hour-cost'), ['hour_cost' => 500])
+            ->assertRedirect(route('dashboard.index') . '#payback');
+        $this->assertSame(500, $this->tenant->fresh()->hourCost());
+
+        $this->actingAs($manager, 'employee')->get(route('dashboard.index'))
+            ->assertOk()
+            ->assertSee('Декабрь 2026')
+            ->assertSee('data-result', false)
+            ->assertSee('+14 000', false)
+            ->assertSee('кто работал')
+            ->assertSee($manager->full_name)
+            ->assertSee('Из них внеплановые задачи');
+
+        // Пустое поле стирает, ерунда не проходит
+        $this->actingAs($manager, 'employee')->post(route('dashboard.hour-cost'), ['hour_cost' => -5])->assertSessionHasErrors('hour_cost');
+        $this->actingAs($manager, 'employee')->post(route('dashboard.hour-cost'), ['hour_cost' => ''])->assertRedirect();
+        $this->assertNull($this->tenant->fresh()->hourCost());
+
+        // Бухгалтер ставку не меняет
+        $accountant = Employee::create([
+            'full_name' => 'Бухгалтер', 'position' => 'Бухгалтер', 'email' => 'acc.' . uniqid() . '@example.com',
+            'password' => 'secret123', 'role_id' => Role::where('name', Role::ACCOUNTANT)->value('id'), 'status' => Employee::STATUS_ACTIVE,
+        ]);
+        $this->actingAs($accountant, 'employee')->post(route('dashboard.hour-cost'), ['hour_cost' => 1]);
+        $this->assertNull($this->tenant->fresh()->hourCost());
+    }
+
+    private function segment(Client $client, Employee $employee, string $start, int $seconds, string $type = 'planned', string $reason = 'completed'): void
+    {
+        $from = CarbonImmutable::parse($start, 'UTC');
+
+        (new \App\Models\WorkClockSegment())->forceFill([
+            'employee_id' => $employee->id, 'task_type' => $type, 'task_id' => random_int(1, 1000000),
+            'client_id' => $client->id, 'started_at' => $from, 'ended_at' => $from->addSeconds($seconds),
+            'seconds' => $seconds, 'end_reason' => $reason,
+        ])->save();
+    }
+
     private function manager(): Employee
     {
         return Employee::create([
-            'full_name' => 'Руководитель окупаемости', 'position' => 'Директор',
+            'full_name' => 'Руководитель окупаемости ' . uniqid(), 'position' => 'Директор',
             'email' => 'payback.' . uniqid() . '@example.com', 'password' => 'secret123',
             'role_id' => Role::where('name', Role::MANAGER)->value('id'),
             'status' => Employee::STATUS_ACTIVE,

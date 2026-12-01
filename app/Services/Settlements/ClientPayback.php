@@ -16,7 +16,11 @@ use Carbon\CarbonImmutable;
  *
  * Сом за час не считаем, если таймер был меньше чем у половины начатых задач:
  * часов тогда сильно меньше правды, и клиент выглядел бы выгоднее, чем есть.
- * Сравниваем со средним по фирме, своей стоимости часа пока нет.
+ *
+ * Этап 7 «Фото рабочего дня» (01.12.2026): с декабря 2026 часы берутся из отрезков таймера
+ * (ClientHours): по месяцу, когда работали, без забытого таймера, с разбивкой по людям и
+ * внеплановым. Руководитель вводит одну стоимость часа на фирму, тогда у клиента видно,
+ * во сколько обошлась работа и в плюс он или в минус (решение Искендера 01.12.2026).
  */
 class ClientPayback
 {
@@ -28,7 +32,12 @@ class ClientPayback
      *         разрез дашборда по компаниям за этот месяц, ключ client_id (0 = без компании)
      * @return array{summary: array, rated: list<array>, weak: list<array>, unbilled: list<array>}
      */
-    public function build(array $companies, CarbonImmutable $period): array
+    /**
+     * @param array|null $hours    часы из отрезков (ClientHours::month); null = месяц до декабря 2026,
+     *                             часы из разреза дашборда
+     * @param int|null   $hourCost стоимость часа фирмы; null = не введена, результата нет
+     */
+    public function build(array $companies, CarbonImmutable $period, ?array $hours = null, ?int $hourCost = null): array
     {
         unset($companies[0]);
 
@@ -40,11 +49,12 @@ class ClientPayback
             ->keyBy('client_id');
 
         $rows = [];
-        foreach (array_unique([...array_keys($companies), ...$invoices->keys()->all()]) as $id) {
+        foreach (array_unique([...array_keys($companies), ...$invoices->keys()->all(), ...array_keys($hours ?? [])]) as $id) {
             $c       = $companies[$id] ?? null;
             $invoice = $invoices->get($id);
+            $h       = $hours[$id] ?? null;
 
-            $elapsed = (int) ($c['elapsed'] ?? 0);
+            $elapsed = $hours !== null ? (int) ($h['seconds'] ?? 0) : (int) ($c['elapsed'] ?? 0);
             $started = $c ? $c['total'] - $c['pending'] : 0;
             $timed   = min($started, (int) ($c['with_time'] ?? 0));
             $sum     = $invoice ? (float) $invoice->total : null;
@@ -56,16 +66,21 @@ class ClientPayback
             }
 
             $share = $started > 0 ? (int) round($timed / $started * 100) : null;
+            $cost  = $hourCost !== null ? (int) round($elapsed / 3600 * $hourCost) : null;
 
             $rows[] = [
-                'name'    => $c['name'] ?? $invoice->client?->name ?? '—',
+                'name'    => $c['name'] ?? $invoice?->client?->name ?? $h['name'] ?? '—',
+                'cost'    => $cost,
+                'people'  => $h['people'] ?? [],
+                'adhoc'   => (int) ($h['adhoc'] ?? 0),
                 'sum'     => $sum,
                 'elapsed' => $elapsed,
                 'time'    => self::duration($elapsed),
                 'started' => $started,
                 'timed'   => $timed,
                 'share'   => $share,
-                'rate'    => ($sum !== null && $elapsed > 0 && $share !== null && $share >= self::MIN_TIMED_SHARE)
+                // Задач месяца нет, а часы из отрезков есть (доделывали прошлое): часы честные
+                'rate'    => ($sum !== null && $elapsed > 0 && ($share === null ? $hours !== null : $share >= self::MIN_TIMED_SHARE))
                     ? (int) round($sum / ($elapsed / 3600))
                     : null,
             ];
@@ -80,6 +95,21 @@ class ClientPayback
             ? (int) round(array_sum(array_column($rated, 'sum')) / ($ratedSeconds / 3600))
             : null;
 
+        // Результат: счёт минус работа. У «мало данных» часов меньше правды, результат врал
+        // бы в плюс, поэтому его там нет. Без счёта вся работа в минус.
+        foreach ($rated as &$r) {
+            $r['result'] = $r['cost'] !== null ? (int) round($r['sum']) - $r['cost'] : null;
+        }
+        unset($r);
+        foreach ($unbilled as &$r) {
+            $r['result'] = $r['cost'] !== null ? -$r['cost'] : null;
+        }
+        unset($r);
+        foreach ($weak as &$r) {
+            $r['result'] = null;
+        }
+        unset($r);
+
         foreach ($rated as &$r) {
             $r['tier'] = match (true) {
                 $avg === null         => 'above',
@@ -90,7 +120,10 @@ class ClientPayback
         }
         unset($r);
 
-        usort($rated, fn ($x, $y) => [$x['rate'], $x['name']] <=> [$y['rate'], $y['name']]);
+        // Самые невыгодные сверху: по результату, когда знаем стоимость часа, иначе по сом за час
+        usort($rated, fn ($x, $y) => $hourCost !== null
+            ? [$x['result'], $x['name']] <=> [$y['result'], $y['name']]
+            : [$x['rate'], $x['name']] <=> [$y['rate'], $y['name']]);
         $byName = fn ($x, $y) => strcmp($x['name'], $y['name']);
         usort($weak, $byName);
         usort($unbilled, $byName);
@@ -106,6 +139,10 @@ class ClientPayback
                 'ratedCount'   => count($rated),
                 'timedShare'   => $started > 0 ? (int) round($timed / $started * 100) : null,
                 'max'          => max([$avg ?? 0, ...array_column($rated, 'rate')]) * 1.08,
+                'hourCost'     => $hourCost,
+                'cost'         => $hourCost !== null ? array_sum(array_column([...$rated, ...$unbilled], 'cost')) : null,
+                'result'       => $hourCost !== null ? array_sum(array_column([...$rated, ...$unbilled], 'result')) : null,
+                'segments'     => $hours !== null,
             ],
             'rated'    => $rated,
             'weak'     => $weak,
