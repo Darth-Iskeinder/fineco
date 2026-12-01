@@ -50,8 +50,9 @@ class TeamDay
             }
 
             $signs = $labels[$person->id] ?? [];
-            $sum   = $photo->summarize($mine, $from, withRows: false, labels: $signs);
-            $bar   = (new DayFeed($mine, $from->getTimestamp(), $hours, $signs))->bar();
+            $norm  = WorkNorm::forDay($from, $this->now, WorkNorm::employment($person));
+            $sum   = $photo->summarize($mine, $from, withRows: false, labels: $signs, norm: $norm);
+            $bar   = (new DayFeed($mine, $from->getTimestamp(), $hours, $signs, $sum['frame']))->bar();
 
             $rows[] = [
                 'employee'   => $person,

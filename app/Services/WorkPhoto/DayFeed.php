@@ -35,12 +35,16 @@ class DayFeed
      * @param int[]|null $hours    [с, до] часов для полосы. Экран команды задаёт общий диапазон,
      *                             чтобы часы у всех людей стояли друг под другом
      * @param array      $labels   подписи пробелов (DayPhoto::labels): start, end, label
+     * @param array|null $frame    рамка рабочего дня (DayPhoto::frame): пробел от её начала до
+     *                             первого старта и от последней остановки до её конца тоже
+     *                             показывается и подписывается
      */
     public function __construct(
         private readonly array $pieces,
         private readonly int $dayStart,
         private readonly ?array $hours = null,
         private readonly array $labels = [],
+        private readonly ?array $frame = null,
     ) {
         $this->offset = (new \DateTimeZone(DayPhoto::TIMEZONE))->getOffset(new \DateTimeImmutable('@' . $dayStart));
     }
@@ -111,7 +115,7 @@ class DayFeed
     {
         $rows   = [];
         $fast   = [];
-        $cursor = null;
+        $cursor = $this->frame[0] ?? null; // утром пробел от начала рабочего дня до первого старта
 
         $flush = function () use (&$rows, &$fast) {
             if (count($fast) === 1) {
@@ -132,10 +136,7 @@ class DayFeed
         foreach ($pieces as $p) {
             if ($cursor !== null && $p['start'] - $cursor >= self::GAP_SECONDS) {
                 $flush();
-                $label  = $this->labelFor($cursor, $p['start']);
-                $rows[] = ['type' => 'gap', 'start' => $cursor, 'end' => $p['start'],
-                    'from' => $this->clock($cursor), 'to' => $this->clock($p['start']), 'seconds' => $p['start'] - $cursor,
-                    'label' => $label, 'labelName' => $label !== null ? WorkGapLabel::LABELS[$label] ?? $label : null];
+                $rows[] = $this->gapRow($cursor, $p['start']);
             }
 
             $row = $p['row'];
@@ -153,7 +154,24 @@ class DayFeed
 
         $flush();
 
+        // Вечером пробел от последней остановки до конца рабочего дня (сегодня до этой минуты).
+        // После забытого таймера его нет: на полосе он лёг бы поверх бледного куска, а в цифру
+        // «не учтено» это время и так входит (она от нормы).
+        $endsStopped = $pieces && $this->isStopped(end($pieces));
+        if ($this->frame !== null && $cursor !== null && !$endsStopped && $this->frame[1] - $cursor >= self::GAP_SECONDS) {
+            $rows[] = $this->gapRow($cursor, $this->frame[1]);
+        }
+
         return $rows;
+    }
+
+    private function gapRow(int $start, int $end): array
+    {
+        $label = $this->labelFor($start, $end);
+
+        return ['type' => 'gap', 'start' => $start, 'end' => $end,
+            'from' => $this->clock($start), 'to' => $this->clock($end), 'seconds' => $end - $start,
+            'label' => $label, 'labelName' => $label !== null ? WorkGapLabel::LABELS[$label] ?? $label : null];
     }
 
     private function taskRow(array $p): array

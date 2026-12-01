@@ -21,9 +21,9 @@ class WorkNorm
 {
     public const DAY_SECONDS = 8 * 3600;
 
-    private const FROM_HOUR = 9;
+    public const FROM_HOUR = 9;
 
-    private const TO_HOUR = 18;
+    public const TO_HOUR = 18;
 
     /**
      * С какой полуночи по какую (не включая) человек работает в фирме. Считается раз на

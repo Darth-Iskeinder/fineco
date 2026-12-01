@@ -54,7 +54,8 @@ class DayPhoto
 
         $id = (int) $employee->id;
 
-        return $this->day($this->load([$id], $from)[$id] ?? [], $from, $this->labels([$id], $from)[$id] ?? []);
+        return $this->day($this->load([$id], $from)[$id] ?? [], $from, $this->labels([$id], $from)[$id] ?? [],
+            WorkNorm::forDay($from, $this->now, WorkNorm::employment($employee)));
     }
 
     /** Полночь дня по Бишкеку. */
@@ -63,11 +64,15 @@ class DayPhoto
         return $day->setTimezone(self::TIMEZONE)->startOfDay();
     }
 
-    /** Итог и лента дня одного человека из его отрезков (см. load) и подписей пробелов (labels). */
-    public function day(array $pieces, CarbonImmutable $from, array $labels = []): array
+    /**
+     * Итог и лента дня одного человека из его отрезков (см. load), подписей пробелов (labels)
+     * и нормы дня (WorkNorm::forDay).
+     */
+    public function day(array $pieces, CarbonImmutable $from, array $labels = [], int $norm = 0): array
     {
-        return $this->summarize($pieces, $from, labels: $labels)
-            + (new DayFeed($pieces, $from->getTimestamp(), labels: $labels))->build();
+        $sum = $this->summarize($pieces, $from, labels: $labels, norm: $norm);
+
+        return $sum + (new DayFeed($pieces, $from->getTimestamp(), labels: $labels, frame: $sum['frame']))->build();
     }
 
     /**
@@ -195,8 +200,15 @@ class DayPhoto
      * Итог дня из обрезанных отрезков. $withRows: разбивка по задачам, экрану команды не нужна.
      * $labels: подписи пробелов. Подписанное время уходит из «Не учтено» в «Прочую работу»
      * или «Обед» (этап 4).
+     *
+     * «Не учтено» с 01.12.2026 = норма дня − таймер − прочая работа, не меньше нуля (решение
+     * Искендера). Раньше это были пробелы между первым стартом и последней остановкой, и тот,
+     * кто включил таймер один раз на три часа, выглядел «всё учтено». Обед норму не трогает:
+     * 8 часов уже без обеда. Пробелы в ленте считаются в рамке рабочего дня 9:00–18:00
+     * (сегодня до текущей минуты), раздвинутой, если работали раньше или позже: так пробел
+     * утром до первого старта тоже виден и его можно подписать.
      */
-    public function summarize(array $pieces, CarbonImmutable $from, bool $withRows = true, array $labels = []): array
+    public function summarize(array $pieces, CarbonImmutable $from, bool $withRows = true, array $labels = [], int $norm = 0): array
     {
         $worked  = array_values(array_filter($pieces, fn ($p) => $p['reason'] !== WorkClockSegment::END_AUTO_STOP));
         $stopped = array_values(array_filter($pieces, fn ($p) => $p['reason'] === WorkClockSegment::END_AUTO_STOP));
@@ -242,17 +254,19 @@ class DayPhoto
 
         $at = fn (?int $ts) => $ts === null ? null : CarbonImmutable::createFromTimestamp($ts, self::TIMEZONE);
 
-        // Пробелы внутри рамки дня и чем из них подписано
-        $gaps    = $first !== null ? self::gaps($worked, $first, $last) : [];
-        $missing = array_sum(array_map(fn ($g) => $g[1] - $g[0], $gaps));
-        $signed  = self::signed($gaps, $labels);
+        // Пробелы в рамке дня и чем из них подписано
+        $frame  = $this->frame($from, $norm, $first, $last);
+        $gaps   = $frame !== null ? self::gaps($worked, $frame[0], $frame[1]) : [];
+        $signed = self::signed($gaps, $labels);
 
         return [
             'day'          => $from,
             'recorded'     => $recorded,
             'first'        => $at($first),
             'last'         => $at($last),
-            'unrecorded'   => max(0, $missing - $signed['other'] - $signed['lunch']),
+            'frame'        => $frame,
+            'norm'         => $norm,
+            'unrecorded'   => max(0, $norm - $recorded - $signed['other']),
             'other'        => $signed['other'],
             'lunch'        => $signed['lunch'],
             'stopped'      => array_sum(array_map(fn ($p) => $p['end'] - $p['start'], $stopped)),
@@ -260,6 +274,29 @@ class DayPhoto
             'running'      => (bool) array_filter($pieces, fn ($p) => $p['reason'] === self::RUNNING),
             'rows'         => array_map(fn ($r) => $r + ['firstAt' => $at($r['first'])], $rows),
         ];
+    }
+
+    /**
+     * Рамка дня для пробелов: [с, до] метками времени. В будний день это 9:00–18:00 (сегодня
+     * до текущей минуты), раздвинутая до первого старта и последней остановки, если работали
+     * раньше или позже. В выходной и без нормы только от первого старта до последней остановки.
+     *
+     * @return array{0: int, 1: int}|null null, если таймера не было и нормы нет
+     */
+    public function frame(CarbonImmutable $from, int $norm, ?int $first, ?int $last): ?array
+    {
+        $lo = $first;
+        $hi = $last;
+
+        if ($norm > 0) {
+            $workFrom = $from->getTimestamp() + WorkNorm::FROM_HOUR * 3600;
+            $workTo   = min($from->getTimestamp() + WorkNorm::TO_HOUR * 3600, $this->now->getTimestamp());
+
+            $lo = min($lo ?? $workFrom, $workFrom);
+            $hi = max($hi ?? $workTo, $workTo);
+        }
+
+        return $lo !== null && $hi > $lo ? [$lo, $hi] : null;
     }
 
     /**

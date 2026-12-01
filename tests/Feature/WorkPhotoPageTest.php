@@ -166,7 +166,8 @@ class WorkPhotoPageTest extends TestCase
         $this->assertSame(6000, $photo['recorded']);
         $this->assertSame('09:00', $photo['first']->format('H:i'));
         $this->assertSame('14:00', $photo['last']->format('H:i'), 'у забытого таймера в рамку идёт только начало');
-        $this->assertSame(5 * 3600 - 6000, $photo['unrecorded']);
+        // «Не учтено» с 01.12.2026 = норма 8 ч − таймер, забытый таймер нормы не закрывает
+        $this->assertSame(8 * 3600 - 6000, $photo['unrecorded']);
         $this->assertSame(6 * 3600, $photo['stopped']);
         $this->assertSame(1, $photo['stoppedCount']);
 
@@ -264,9 +265,11 @@ class WorkPhotoPageTest extends TestCase
 
         $feed = $this->photo('2026-11-30')['feed'];
 
-        $this->assertSame(['task', 'task', 'gap', 'task'], array_column($feed, 'type'));
+        // Последний пробел до конца рабочего дня, 12:00–18:00
+        $this->assertSame(['task', 'task', 'gap', 'task', 'gap'], array_column($feed, 'type'));
         $this->assertSame('10:30', $feed[2]['from']);
         $this->assertSame(3600, $feed[2]['seconds']);
+        $this->assertSame(['12:00', '18:00'], [$feed[4]['from'], $feed[4]['to']]);
         $this->assertSame('Банк, касса, платежи', $feed[0]['group']);
         $this->assertSame('#0F766E', $feed[0]['color']);
         $this->assertSame('Без группы', $feed[1]['group']);
@@ -291,12 +294,12 @@ class WorkPhotoPageTest extends TestCase
         $photo = $this->photo('2026-11-30');
         $feed  = $photo['feed'];
 
-        $this->assertSame(['task', 'fast', 'task', 'task'], array_column($feed, 'type'));
+        $this->assertSame(['task', 'fast', 'task', 'task', 'gap'], array_column($feed, 'type'), 'в конце пробел до 18:00');
         $this->assertSame(5, $feed[1]['count']);
         $this->assertSame(300, $feed[1]['seconds']);
         $this->assertSame('09:31', $feed[1]['from']);
 
-        $this->assertCount(2, $photo['bar']['blocks'], 'на полосе только два длинных куска');
+        $this->assertCount(2, array_filter($photo['bar']['blocks'], fn ($b) => $b['kind'] === 'task'), 'на полосе только два длинных куска');
         $this->assertSame(30 * 60 + 19 * 60 + 300 + 30, $photo['recorded'], 'в «Записано» быстрые идут');
     }
 
@@ -840,10 +843,10 @@ class WorkPhotoPageTest extends TestCase
         $this->assertSame(2 * 3600 + 1800, $day['recorded']);
         $this->assertSame(3600, $day['other']);
         $this->assertSame(5400, $day['lunch']);
-        $this->assertSame(0, $day['unrecorded']);
+        $this->assertSame(8 * 3600 - 9000 - 3600, $day['unrecorded'], 'норма − таймер − прочая работа, обед норму не трогает');
 
         $gaps = array_values(array_filter($day['feed'], fn ($r) => $r['type'] === 'gap'));
-        $this->assertSame(['calls', 'lunch'], array_column($gaps, 'label'));
+        $this->assertSame(['calls', 'lunch', null], array_column($gaps, 'label'), 'вечерний пробел 14:00–18:00 не подписан');
         $this->assertSame(['other', 'lunch'], array_values(array_column(array_filter($day['bar']['blocks'], fn ($b) => in_array($b['kind'], ['other', 'lunch'])), 'kind')));
         $this->assertContains('Звонки и переписка', array_column($day['byGroup'], 'name'), 'прочая работа в «на что ушло время»');
         $this->assertNotContains('Обед', array_column($day['byGroup'], 'name'));
@@ -868,7 +871,7 @@ class WorkPhotoPageTest extends TestCase
 
         $this->assertSame(2 * 3600 + 1800, $day['recorded']);
         $this->assertSame(3600 + 1800, $day['other'], 'полчаса таймера не задвоились');
-        $this->assertSame(0, $day['unrecorded']);
+        $this->assertSame(8 * 3600 - 9000 - 5400, $day['unrecorded']);
     }
 
     public function test_person_labels_own_gap_and_can_take_it_back(): void
@@ -897,7 +900,7 @@ class WorkPhotoPageTest extends TestCase
 
         $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), $gap + ['label' => '']);
         $this->assertSame(0, WorkGapLabel::count());
-        $this->assertSame(3600, $this->photo('2026-11-30')['unrecorded']);
+        $this->assertSame(8 * 3600 - 7200, $this->photo('2026-11-30')['unrecorded']);
 
         // Выдуманный промежуток и чужая кнопка не проходят
         $this->actingAs($this->accountant, 'employee')
@@ -942,19 +945,75 @@ class WorkPhotoPageTest extends TestCase
             ->first(fn ($r) => $r['employee']->id === $this->accountant->id);
 
         $this->assertSame(0, $team()['other']);
-        $this->assertSame(3600, $team()['unrecorded']);
+        $this->assertSame(8 * 3600, $team()['unrecorded'], 'суббота без нормы, понедельник 30.11 без таймера: вся норма');
 
         $this->actingAs($this->accountant, 'employee')->post(route('work-photo.label'), [
             'date' => '2026-11-28', 'start' => strtotime('2026-11-28 04:00:00 UTC'), 'end' => strtotime('2026-11-28 05:00:00 UTC'), 'label' => 'calls',
         ])->assertRedirect();
 
         $this->assertSame(3600, $team()['other'], 'память дня сброшена');
-        $this->assertSame(0, $team()['unrecorded']);
 
         $this->actingAs($this->employee(Role::MANAGER), 'employee')
             ->get(route('work-photo.index', ['period' => 'month', 'date' => '2026-11-28']))
             ->assertOk()->assertSee('прочая 1 ч 00 мин')
             ->assertDontSee('Объяснено')->assertDontSee('Команда записала');
+    }
+
+    // ── «Не учтено» от нормы (01.12.2026) ─────────────────────────────────
+
+    public function test_one_long_timer_leaves_the_rest_of_the_norm_unrecorded(): void
+    {
+        // Случай Аделя: один «Старт» в 11:20, «Завершить» в 14:17, больше таймер не включали
+        $a = $this->planned('Банковские выписки');
+        $this->segment($a, '2026-11-30 05:20:00', '2026-11-30 08:17:00', 'completed');
+
+        $day = $this->photo('2026-11-30');
+        $this->assertSame(2 * 3600 + 57 * 60, $day['recorded']);
+        $this->assertSame(8 * 3600 - (2 * 3600 + 57 * 60), $day['unrecorded'], 'раньше было 0');
+
+        $gaps = array_values(array_filter($day['feed'], fn ($r) => $r['type'] === 'gap'));
+        $this->assertSame([['09:00', '11:20'], ['14:17', '18:00']], array_map(fn ($g) => [$g['from'], $g['to']], $gaps), 'утро и вечер видны');
+        $this->assertSame(['gap' => 2, 'task' => 1], array_count_values(array_column($day['bar']['blocks'], 'kind')), 'утро и вечер на полосе штриховкой');
+
+        // Утренний пробел можно подписать, он идёт в прочую работу
+        $this->label('2026-11-30 03:00:00', '2026-11-30 05:20:00', 'meeting');
+        $day = $this->photo('2026-11-30');
+        $this->assertSame(2 * 3600 + 20 * 60, $day['other']);
+        $this->assertSame(8 * 3600 - (2 * 3600 + 57 * 60) - (2 * 3600 + 20 * 60), $day['unrecorded']);
+
+        // Сегодня в 16:00 норма к этому часу, вечерний пробел до текущей минуты
+        $this->segment($a, '2026-12-01 05:20:00', '2026-12-01 08:17:00', 'completed');
+        $today = $this->photo('2026-12-01');
+        $this->assertSame(intdiv(8 * 3600 * 7, 9) - (2 * 3600 + 57 * 60), $today['unrecorded']);
+        $this->assertSame('16:00', end($today['feed'])['to']);
+
+        // Выходной: нормы нет, не учтено 0, утренних пробелов нет
+        $this->segment($a, '2026-11-28 05:20:00', '2026-11-28 08:17:00', 'completed');
+        $sat = $this->photo('2026-11-28');
+        $this->assertSame(0, $sat['unrecorded']);
+        $this->assertSame(['task'], array_column($sat['feed'], 'type'));
+    }
+
+    public function test_unrecorded_is_the_same_in_day_week_and_team(): void
+    {
+        $this->segment($this->planned('Выписки'), '2026-11-30 05:20:00', '2026-11-30 08:17:00', 'completed');
+
+        $at   = CarbonImmutable::parse('2026-12-01', DayPhoto::TIMEZONE);
+        $week = (new PeriodPhoto(CarbonImmutable::now()))->build($this->accountant, PeriodPhoto::WEEK, $at);
+        $team = collect((new TeamPeriod(CarbonImmutable::now()))->build(null, PeriodPhoto::WEEK, $at)['rows'])
+            ->first(fn ($r) => $r['employee']->id === $this->accountant->id);
+        $day  = (new TeamDay(CarbonImmutable::now()))->build(null, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $mon  = collect($day['rows'])->first(fn ($r) => $r['employee']->id === $this->accountant->id);
+
+        $monday = 8 * 3600 - (2 * 3600 + 57 * 60);
+        $today  = intdiv(8 * 3600 * 7, 9);   // вторник без таймера: вся норма к 16:00
+
+        $this->assertSame($monday, $this->photo('2026-11-30')['unrecorded']);
+        $this->assertSame($monday, $mon['unrecorded']);
+        $this->assertSame($monday, $week['days'][0]['unrecorded']);
+        $this->assertSame($today, $week['days'][1]['unrecorded']);
+        $this->assertSame($monday + $today, $week['unrecorded']);
+        $this->assertSame($monday + $today, $team['unrecorded']);
     }
 
     public function test_header_timer_leads_to_own_day_when_page_is_open(): void

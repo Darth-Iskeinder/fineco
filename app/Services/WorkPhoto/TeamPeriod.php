@@ -68,9 +68,11 @@ class TeamPeriod
                 $row['norm']   += $norm;
                 $row['cells'][] = $this->cell($d, $s, $norm);
 
+                // «Не учтено»: норма дня минус таймер и прочая работа, как на странице дня
+                $row['unrecorded'] += max(0, $norm - ($s['recorded'] ?? 0) - ($s['other'] ?? 0));
+
                 if ($s !== null) {
                     $row['recorded']     += $s['recorded'];
-                    $row['unrecorded']   += $s['unrecorded'];
                     $row['other']        += $s['other'];
                     $row['lunch']        += $s['lunch'];
                     $row['stopped']      += $s['stopped'];
@@ -203,11 +205,14 @@ class TeamPeriod
 
         foreach ($photo->load(null, $from, $to) as $employeeId => $pieces) {
             foreach (PeriodPhoto::byDay($pieces, $from, $to) as $ts => $list) {
-                $sum = $photo->summarize($list, $from, withRows: false, labels: $labels[$employeeId] ?? []);
+                // Норма тут только для рамки рабочего дня (подписи утром и вечером): «не учтено»
+                // считается в build по норме самого человека, итог дня от неё не зависит
+                $day = CarbonImmutable::createFromTimestamp($ts, DayPhoto::TIMEZONE);
+                $sum = $photo->summarize($list, $day, withRows: false, labels: $labels[$employeeId] ?? [],
+                    norm: WorkNorm::forDay($day, $this->now));
 
                 $out[$ts][(int) $employeeId] = [
                     'recorded'     => $sum['recorded'],
-                    'unrecorded'   => $sum['unrecorded'],
                     'other'        => $sum['other'],
                     'lunch'        => $sum['lunch'],
                     'stopped'      => $sum['stopped'],
@@ -220,7 +225,10 @@ class TeamPeriod
         return $out;
     }
 
-    /** Ключ итогов дня фирмы. Версию сменить, если поменяется состав итога (v2: подписи пробелов). */
+    /**
+     * Сбросить итог дня фирмы. Версию в ключе менять, если поменяется смысл итога (v2: подписи
+     * пробелов; v3: подписи утром и вечером в рамке рабочего дня, без «не учтено»).
+     */
     public static function forget(CarbonImmutable $day): void
     {
         Cache::forget(self::cacheKey(DayPhoto::dayStart($day)));
@@ -229,7 +237,7 @@ class TeamPeriod
     /** Ключ итогов дня фирмы. */
     private static function cacheKey(CarbonImmutable $day): string
     {
-        return 'work-photo:day:v2:' . TenantContext::id() . ':' . $day->format('Y-m-d');
+        return 'work-photo:day:v3:' . TenantContext::id() . ':' . $day->format('Y-m-d');
     }
 
     /**

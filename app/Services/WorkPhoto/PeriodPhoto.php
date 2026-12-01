@@ -73,13 +73,15 @@ class PeriodPhoto
 
             if (!$list) {
                 // Будний день без таймера показываем, выходной без работы нет
+                // «Не учтено» у такого дня вся норма: таймер не включали вовсе
                 if ($norm > 0 || $d->equalTo($today)) {
-                    $days[] = ['day' => $d, 'empty' => true, 'norm' => $norm, 'isToday' => $d->equalTo($today)];
+                    $days[] = ['day' => $d, 'empty' => true, 'norm' => $norm, 'unrecorded' => $norm, 'isToday' => $d->equalTo($today)];
                 }
+                $totals['unrecorded'] += $norm;
                 continue;
             }
 
-            $sum = $photo->summarize($list, $d, withRows: false, labels: $labels);
+            $sum = $photo->summarize($list, $d, withRows: false, labels: $labels, norm: $norm);
 
             $days[] = [
                 'day'        => $d,
@@ -95,7 +97,7 @@ class PeriodPhoto
                 'percent'    => WorkNorm::percent($sum['recorded'] + $sum['other'], $norm),
                 'other'      => $sum['other'],
                 'lunch'      => $sum['lunch'],
-                'bar'        => (new DayFeed($list, $d->getTimestamp(), $hours, $labels))->bar(),
+                'bar'        => (new DayFeed($list, $d->getTimestamp(), $hours, $labels, $sum['frame']))->bar(),
             ];
 
             $totals['recorded']     += $sum['recorded'];

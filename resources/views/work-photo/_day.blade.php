@@ -50,7 +50,7 @@
                 <p class="text-xs text-slate-600">Не учтено</p>
                 <p class="text-xl font-semibold text-slate-700" data-unrecorded>{{ Page::duration($photo['unrecorded']) }}</p>
                 <p class="text-xs text-slate-400" data-span>
-                    с {{ $photo['first']->format('H:i') }} до {{ $photo['running'] ? 'сейчас' : $photo['last']->format('H:i') }}@if ($photo['lunch'] > 0), обед {{ Page::duration($photo['lunch']) }}@endif
+                    {{ $norm > 0 ? 'от нормы, ' : '' }}таймер с {{ $photo['first']->format('H:i') }} до {{ $photo['running'] ? 'сейчас' : $photo['last']->format('H:i') }}@if ($photo['lunch'] > 0), обед {{ Page::duration($photo['lunch']) }}@endif
                 </p>
             </div>
         </div>
