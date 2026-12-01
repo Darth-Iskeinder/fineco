@@ -84,18 +84,26 @@ final class PlannedTaskWalk
             ->orderBy('id')
             ->get($logColumns);
 
-        // Дата срока из сырого значения: разбирать её в Carbon ради ключа на 10 тысячах
-        // логов заметно дорого. И MySQL, и PostgreSQL отдают дату как «Y-m-d».
-        $logs = $logRows->keyBy(function ($l) {
-            $due = $l->getRawOriginal('due_date');
-
-            return $l->year . '-' . $l->month . '-' . $l->estimate_item_id . ($due ? '-' . substr((string) $due, 0, 10) : '');
-        });
-
+        // Ключи из сырых полей одним проходом: чтение через $l->year идёт магией модели,
+        // на 4 тысячах логов два keyBy стоили 33 мс локально (01.12.2026). Дату срока тоже
+        // берём сырой, MySQL и PostgreSQL отдают её как «Y-m-d».
+        //
         // Второй, свободный индекс: у части помесячных логов срок всё-таки проставлен,
         // и точный ключ по ним не сходится, закрытая задача выглядела незакрытой.
         // Для недельных им пользоваться нельзя: там дата и есть различитель вхождений.
-        $logsByMonth = $logRows->keyBy(fn ($l) => $l->year . '-' . $l->month . '-' . $l->estimate_item_id);
+        // Порядок по id сохраняется: при совпадении ключа побеждает поздний лог, как у keyBy.
+        $logs        = [];
+        $logsByMonth = [];
+        foreach ($logRows as $l) {
+            $a     = $l->getAttributes();
+            $month = $a['year'] . '-' . $a['month'] . '-' . $a['estimate_item_id'];
+            $due   = $a['due_date'] ?? null;
+
+            $logs[$month . ($due ? '-' . substr((string) $due, 0, 10) : '')] = $l;
+            $logsByMonth[$month] = $l;
+        }
+        $logs        = collect($logs);
+        $logsByMonth = collect($logsByMonth);
 
         return new self($clients, $logRows, $services, $logs, $logsByMonth, $from, $to, $today);
     }

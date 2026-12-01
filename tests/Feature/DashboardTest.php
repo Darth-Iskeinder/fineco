@@ -143,17 +143,18 @@ class DashboardTest extends TestCase
             ->assertOk();
 
         $stats   = $response->viewData('stats');
-        $overdue = $response->viewData('overdue');
 
         // Задачи месяца: минимум плановая + внеплановая (в базе могут быть и другие данные)
         $this->assertGreaterThanOrEqual(2, $stats['total']);
         $this->assertGreaterThanOrEqual(1, $stats['adhoc']);
         $this->assertGreaterThanOrEqual(1, $stats['completed']);
 
-        // Плановая со сроком 5-го числа не начата → в просрочке (сегодня позже 5-го)
+        // Плановая со сроком 5-го числа не начата → в просрочке (сегодня позже 5-го).
+        // Списка просрочек на странице нет с 01.12.2026, только число и сотрудники.
         if (now()->day > 5) {
-            $names = array_column($overdue, 'name');
-            $this->assertContains('Начисление зарплаты', $names);
+            $this->assertGreaterThanOrEqual(1, $response->viewData('overdueCount'));
+            $this->assertGreaterThanOrEqual(1, $response->viewData('overdueEmployees'));
+            $this->assertGreaterThanOrEqual(1, $response->viewData('byCompany')[$client->id]['overdue']);
         }
     }
 
@@ -707,18 +708,11 @@ class DashboardTest extends TestCase
         $this->assertNull($noClient['rate']);
         $this->assertGreaterThanOrEqual(1, $noClient['adhoc']);
 
-        // «Куда уходит время»: клиент с 2 часами таймера присутствует, порядок по убыванию
-        $timeTop = $response->viewData('timeTop');
-        $this->assertNotEmpty($timeTop);
-        $this->assertContains('ТОО Компании Тест', array_column($timeTop, 'name'));
-        $elapsed = array_column($timeTop, 'elapsed');
-        $sorted = $elapsed;
-        rsort($sorted);
-        $this->assertSame($sorted, $elapsed);
-        $this->assertSame($response->viewData('timeMax'), $elapsed[0]);
+        // Блок «Куда уходит время» удалён 01.12.2026, его данных страница больше не отдаёт
+        $this->assertArrayNotHasKey('timeTop', $response->original->getData());
     }
 
-    public function test_discipline_chart_counts_judged_tasks(): void
+    public function test_overdue_tile_counts_open_tasks_past_due(): void
     {
         $client = Client::create([
             'name' => 'ТОО Дисциплина Тест', 'inn' => 'DASH0000000E',
@@ -740,17 +734,14 @@ class DashboardTest extends TestCase
 
         $response = $this->actingAs($this->manager, 'employee')
             ->get(route('dashboard.index'))
-            ->assertOk();
-        // Блок «Дисциплина по месяцам» скрыт 06.11.2026, расчёт пока остаётся
+            ->assertOk()
+            ->assertDontSee('Дисциплина по месяцам');
+        $this->assertArrayNotHasKey('discipline', $response->original->getData(), 'блок удалён 01.12.2026');
 
-        $discipline = $response->viewData('discipline');
-        $current    = end($discipline); // последний месяц окна — текущий
-
-        $this->assertGreaterThanOrEqual(1, $current['on_time']);
         if (now()->day > 1) {
-            $this->assertGreaterThanOrEqual(1, $current['overdue']);
+            $this->assertGreaterThanOrEqual(1, $response->viewData('overdueCount'));
+            $this->assertGreaterThanOrEqual(1, $response->viewData('byCompany')[$client->id]['overdue']);
         }
-        $this->assertGreaterThanOrEqual($current['on_time'] + $current['late'] + $current['overdue'], $response->viewData('disciplineMax'));
 
         // Состав месяца: счётчики «в работе»/«не начато» присутствуют и согласованы с total
         $stats = $response->viewData('stats');

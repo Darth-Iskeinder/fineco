@@ -44,14 +44,16 @@ class DashboardController extends Controller
         return redirect()->to(url()->previous() . '#payback');
     }
 
+    /** Поля логов, которые нужны странице: обход, правило «вовремя», таймер, кому засчитать. */
+    private const LOG_COLUMNS = [
+        'id', 'tenant_id', 'client_id', 'estimate_item_id', 'employee_id', 'year', 'month', 'due_date',
+        'status', 'review_started_at', 'reviewed_at', 'completed_at', 'updated_at',
+        'started_at', 'paused_seconds', 'resumed_at',
+    ];
+
     private const MONTH_LABELS = [
         1 => 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
         'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
-    ];
-
-    private const MONTH_SHORT = [
-        1 => 'Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн',
-        'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек',
     ];
 
     public function index(Request $request)
@@ -89,7 +91,9 @@ class DashboardController extends Controller
 
         // Сметные задачи окна выводятся из смет, как в задачнике. Обход общий с «Моим
         // микромиром», чтобы обе страницы считали один и тот же набор задач.
-        $walk    = PlannedTaskWalk::load($scanFrom, $scanTo, min($scanFrom->year, $year), $today);
+        // Логи с первого месяца окна и только нужные поля: раньше читались с января и целиком,
+        // на слабом процессоре боя это секунды (21.11.2026)
+        $walk    = PlannedTaskWalk::load($scanFrom, $scanTo, $scanFrom, $today, null, self::LOG_COLUMNS);
         $clients = $walk->clients;
 
         // Логи выбранного месяца, которые уже нашли свой слот. Всё закрытое, что осталось
@@ -129,22 +133,12 @@ class DashboardController extends Controller
             'elapsed'   => 0, // суммарные секунды по таймерам
             'with_time' => 0, // задач с ненулевым временем (для среднего)
         ];
-        $overdue = [];
 
-        // Дисциплина по месяцам (вне фильтра периода): от отсечки backlog, максимум 6 месяцев.
-        // В месяц попадают только «рассуженные» задачи: закрытые и просроченные открытые
-        $discipline = [];
-        $dCursor    = $today->startOfMonth()->subMonths(5)->max($cutoff->startOfMonth());
-        while ($dCursor->lte($today)) {
-            $discipline[$dCursor->year . '-' . $dCursor->month] = [
-                'label'   => self::MONTH_SHORT[$dCursor->month]
-                    . ($dCursor->year !== $today->year ? ' ’' . ($dCursor->year % 100) : ''),
-                'on_time' => 0,
-                'late'    => 0,
-                'overdue' => 0,
-            ];
-            $dCursor = $dCursor->addMonth();
-        }
+        // «Просрочено сейчас»: на странице только число задач и у скольких сотрудников.
+        // Список задач и «Дисциплину по месяцам» удалили 01.12.2026 (скрыты с 06.11): их
+        // сборка на каждой задаче стоила треть времени страницы.
+        $overdueCount  = 0;
+        $overduePeople = [];
 
         /**
          * Разрез «по сотрудникам» — две группы, обе только по сметным задачам.
@@ -176,11 +170,10 @@ class DashboardController extends Controller
         }
 
         $walk->each(function (PlannedTask $task) use (
-            &$matchedLogIds, &$discipline, &$stats, &$team, &$byCompany, &$paybackByCompany, &$overdue,
-            $year, $month, $today, $cutoff, $paybackStart, $people, $employeeNames,
+            &$matchedLogIds, &$stats, &$team, &$byCompany, &$paybackByCompany, &$overdueCount, &$overduePeople,
+            $year, $month, $today, $cutoff, $paybackStart, $people,
         ) {
             $client = $task->client;
-            $item   = $task->item;
             $log    = $task->log;
             $status = $task->status;
             $dueObj = $task->due;
@@ -188,8 +181,6 @@ class DashboardController extends Controller
             if ($log && $task->isIn($year, $month)) {
                 $matchedLogIds[$log->id] = true;
             }
-
-            $this->classifyDiscipline($discipline, $task->year, $task->month, $dueObj, $status, $log?->completed_at, $today);
 
             if ($task->isIn($year, $month)) {
                 $elapsed = $this->calcElapsed($log);
@@ -217,15 +208,8 @@ class DashboardController extends Controller
             if ($dueObj && $dueObj->lt($today) && $dueObj->gte($cutoff)
                 && in_array($status, self::OPEN_STATUSES, true)) {
                 $byCompany[$client->id]['overdue']++;
-                $overdue[] = [
-                    'name'        => $item->name . ($item->branch_label ? ' — ' . $item->branch_label : ''),
-                    'client_name' => $client->name,
-                    'assignee'    => $employeeNames->get($task->assigneeId) ?? 'Не назначено',
-                    'due_date'    => $dueObj,
-                    'days'        => (int) $dueObj->diffInDays($today),
-                    'status'      => $status,
-                    'is_adhoc'    => false,
-                ];
+                $overdueCount++;
+                $overduePeople[$task->assigneeId] = true;
             }
         });
 
@@ -237,8 +221,6 @@ class DashboardController extends Controller
                 : null;
 
             $companyId = (int) ($a->client_id ?? 0);
-
-            $this->classifyDiscipline($discipline, (int) $a->year, (int) $a->month, $dueObj, $a->status, $a->completed_at, $today);
 
             if ((int) $a->year === $year && (int) $a->month === $month) {
                 $elapsed = $this->calcElapsed($a);
@@ -260,15 +242,8 @@ class DashboardController extends Controller
                 && in_array($a->status, self::OPEN_STATUSES, true)) {
                 $this->ensureCompanyRow($byCompany, $companyId, $a->client?->name ?? 'Без компании', null);
                 $byCompany[$companyId]['overdue']++;
-                $overdue[] = [
-                    'name'        => $a->name,
-                    'client_name' => $a->client?->name ?? '—',
-                    'assignee'    => $employeeNames->get($a->employee_id) ?? 'Не назначено',
-                    'due_date'    => $dueObj,
-                    'days'        => (int) $dueObj->diffInDays($today),
-                    'status'      => $a->status,
-                    'is_adhoc'    => true,
-                ];
+                $overdueCount++;
+                $overduePeople[(int) $a->employee_id] = true;
             }
         }
 
@@ -313,8 +288,6 @@ class DashboardController extends Controller
             );
         }
 
-        usort($overdue, fn ($x, $y) => [$y['days'], $x['client_name']] <=> [$x['days'], $y['client_name']]);
-
         $leads       = $this->buildLeads($team, $employeeNames, $employeeRoles, $employeeNotes);
         $accountants = $this->buildAccountants($team, $employeeNames, $employeeRoles, $employeeNotes);
 
@@ -345,24 +318,6 @@ class DashboardController extends Controller
         uasort($byCompany, fn ($x, $y) =>
             [$y['overdue'], $y['total'], $x['name']] <=> [$x['overdue'], $x['total'], $y['name']]);
 
-        // Компании по затраченному времени месяца — для горизонтальных баров:
-        // топ-7 отдельными строками, остальные одной строкой «Остальные».
-        // Блок «Куда уходит время» скрыт 06.11.2026 (повторяет окупаемость), вероятно удалить
-        // вместе с этим расчётом. Так же скрыты «Просрочено сейчас» ($overdue) и «Дисциплина
-        // по месяцам» ($discipline); плитка «Просрочено сейчас» в итогах берёт count($overdue).
-        $timeAll = array_values(array_filter($byCompany, fn ($r) => $r['elapsed'] > 0));
-        usort($timeAll, fn ($x, $y) => $y['elapsed'] <=> $x['elapsed']);
-        $timeTop  = array_slice($timeAll, 0, 7);
-        $timeRest = null;
-        if (count($timeAll) > 7) {
-            $restElapsed = array_sum(array_column(array_slice($timeAll, 7), 'elapsed'));
-            $timeRest = [
-                'count'   => count($timeAll) - 7,
-                'elapsed' => $restElapsed,
-                'time'    => $this->formatDuration($restElapsed),
-            ];
-        }
-
         $prev = $monthStart->subMonth();
         $next = $monthStart->addMonth();
 
@@ -377,20 +332,12 @@ class DashboardController extends Controller
             'onTimePct'    => $stats['completed'] > 0 ? (int) round($stats['on_time'] / $stats['completed'] * 100) : null,
             'totalTime'    => $this->formatDuration($stats['elapsed']),
             'avgTime'      => $stats['with_time'] > 0 ? $this->formatDuration(intdiv($stats['elapsed'], $stats['with_time'])) : null,
-            'overdue'      => $overdue,
-            'overdueEmployees' => count(array_unique(array_column($overdue, 'assignee'))),
+            'overdueCount' => $overdueCount,
+            'overdueEmployees' => count($overduePeople),
             'leads'        => $leads,
             'accountants'  => $accountants,
             'byCompany'    => $byCompany,
             'payback'      => $payback,
-            'timeTop'      => $timeTop,
-            'timeRest'     => $timeRest,
-            'timeMax'      => $timeTop[0]['elapsed'] ?? 0,
-            'discipline'   => array_values($discipline),
-            'disciplineMax' => max(1, ...array_map(
-                fn ($m) => $m['on_time'] + $m['late'] + $m['overdue'],
-                array_values($discipline)
-            )),
         ]);
     }
 
@@ -630,30 +577,6 @@ class DashboardController extends Controller
         }
     }
 
-    /**
-     * Относит задачу к месяцу графика дисциплины. Учитываются только «рассуженные»:
-     * закрытые (вовремя/с опозданием) и открытые с прошедшим сроком (просрочено);
-     * задачи в работе до срока месяц ещё не портят.
-     */
-    private function classifyDiscipline(array &$discipline, int $y, int $m, ?CarbonImmutable $dueObj, string $status, $completedAt, CarbonImmutable $today): void
-    {
-        $key = $y . '-' . $m;
-        if (!isset($discipline[$key])) {
-            return;
-        }
-
-        if ($status === 'completed') {
-            if (!$dueObj || ($completedAt && $completedAt->lte($dueObj->endOfDay()))) {
-                $discipline[$key]['on_time']++;
-            } else {
-                $discipline[$key]['late']++;
-            }
-        } elseif ($dueObj && $dueObj->lt($today) && in_array($status, self::OPEN_STATUSES, true)) {
-            $discipline[$key]['overdue']++;
-        }
-    }
-
-    /** Копит счётчики выбранного месяца по одной задаче. */
     private function accumulate(array &$stats, string $status, ?CarbonImmutable $dueObj, $completedAt, int $elapsed): void
     {
         $stats['total']++;

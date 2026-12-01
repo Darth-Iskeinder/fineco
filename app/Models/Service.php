@@ -445,6 +445,26 @@ class Service extends Model
      */
     public static function computeDueDates(?string $kind, array $months, array $days, CarbonInterface $from, CarbonInterface $to): array
     {
+        // Ответ запоминается на время запроса: у сотен позиций смет одно и то же расписание
+        // и одно окно дат. На странице «Руководитель» 5 844 вызова давали всего 13 разных
+        // ответов (01.12.2026). Даты CarbonImmutable, менять их на месте нельзя, делиться безопасно.
+        static $memo = [];
+        $key = $kind . '|' . implode(',', $months) . '|' . implode(',', $days)
+            . '|' . $from->format('Y-m-d') . '|' . $to->format('Y-m-d');
+
+        if (isset($memo[$key])) {
+            return $memo[$key];
+        }
+        if (count($memo) > 2000) {
+            $memo = []; // долгоживущий процесс (очередь) не должен копить память
+        }
+
+        return $memo[$key] = static::computeDueDatesFresh($kind, $months, $days, $from, $to);
+    }
+
+    /** Сам расчёт дат, без запоминания (см. computeDueDates). */
+    private static function computeDueDatesFresh(?string $kind, array $months, array $days, CarbonInterface $from, CarbonInterface $to): array
+    {
         $from = CarbonImmutable::parse($from)->startOfDay();
         $to   = CarbonImmutable::parse($to)->startOfDay();
         if ($kind === null || $from->gt($to)) {
