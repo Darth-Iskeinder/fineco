@@ -58,11 +58,6 @@ class AdminPanelProvider extends PanelProvider
                     ->icon('heroicon-o-clipboard-document-list')
                     ->group('РАБОЧЕЕ ПРОСТРАНСТВО')
                     ->sort(3),
-                NavigationItem::make('Фото рабочего времени')
-                    ->url('/admin/work-photos')
-                    ->icon('heroicon-o-camera')
-                    ->group('РАБОЧЕЕ ПРОСТРАНСТВО')
-                    ->sort(4),
                 NavigationItem::make('БухСмета')
                     ->url('/admin/accounting-estimate')
                     ->icon('heroicon-o-calculator')

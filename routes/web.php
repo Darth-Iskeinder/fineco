@@ -7,6 +7,7 @@ use App\Http\Controllers\AutoAuditController;
 use App\Http\Controllers\AutoAuditSettingsController;
 use App\Http\Controllers\ClientSettlementsController;
 use App\Http\Controllers\MicroworldController;
+use App\Http\Controllers\WorkPhotoController;
 use App\Http\Controllers\MonthClosingController;
 use App\Http\Controllers\BuhSmetaController;
 use App\Http\Controllers\BuhTasksController;
@@ -142,6 +143,10 @@ Route::middleware('auth:employee')->group(function () {
     // «Микромир»: своя успеваемость сотрудника. Видят сотрудники по флагу фирмы и
     // вендор, проверка в контроллере.
     Route::get('/my', [MicroworldController::class, 'index'])->name('microworld.index');
+
+    // «Фото рабочего дня»: день человека по таймеру. Пока видит только вендор, сотрудникам
+    // по флагу фирмы. Проверка в контроллере.
+    Route::get('/work-photo', [WorkPhotoController::class, 'index'])->name('work-photo.index');
 
     // Закрытие месяца: только чтение. Видят вендор и руководитель по флагу фирмы, проверка
     // в контроллере. Карточка клиента отдельным запросом по клику.

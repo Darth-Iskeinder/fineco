@@ -56,6 +56,9 @@ class Tenant extends Model
     /** Ключ в settings: сотрудникам фирмы открыт «Микромир». */
     public const SETTING_MICROWORLD = 'microworld';
 
+    /** «Фото рабочего дня» видят сотрудники фирмы (work-photo:access). */
+    public const SETTING_WORK_PHOTO = 'work_photo';
+
     protected $fillable = [
         'name', 'slug', 'status', 'plan', 'settings', 'is_template',
         // Профиль фирмы: правится в настройках, уходит в акты и сметы.
@@ -189,6 +192,21 @@ class Tenant extends Model
     public function setSettlementsEnabled(bool $enabled): void
     {
         $this->settings = array_merge($this->settings ?? [], [self::SETTING_SETTLEMENTS => $enabled]);
+        $this->save();
+    }
+
+    /**
+     * Видят ли сотрудники фирмы «Фото рабочего дня» (work-photo:access). С 01.12.2026 закрыто
+     * всем фирмам, страницу смотрит только вендор. Вендору видна всегда.
+     */
+    public function workPhotoEnabled(): bool
+    {
+        return (bool) ($this->settings[self::SETTING_WORK_PHOTO] ?? false);
+    }
+
+    public function setWorkPhotoEnabled(bool $enabled): void
+    {
+        $this->settings = array_merge($this->settings ?? [], [self::SETTING_WORK_PHOTO => $enabled]);
         $this->save();
     }
 
