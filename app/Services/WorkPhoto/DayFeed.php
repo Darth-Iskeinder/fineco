@@ -55,6 +55,20 @@ class DayFeed
         return $this->compute(false)['bar'];
     }
 
+    /**
+     * Только раскладки по группам и клиентам: неделе и месяцу (этап 3а) лента не нужна.
+     * Отрезки могут быть за много дней, время дня здесь не важно.
+     */
+    public function shares(): array
+    {
+        $worked = array_filter($this->pieces, fn ($p) => !$this->isStopped($p));
+
+        return [
+            'byClient' => $this->share($worked, fn ($p) => ['name' => $p['task']['client'] ?? 'Без клиента', 'color' => null]),
+            'byGroup'  => $this->share($worked, fn ($p) => GroupColors::for($p['task']['group'] ?? null)),
+        ];
+    }
+
     private function compute(bool $full): array
     {
         $pieces = $this->pieces;

@@ -400,7 +400,13 @@
                                    class="text-sm text-indigo-700 max-w-xs truncate"
                                    :title="task ? task.name + (task.client_name ? ' · ' + task.client_name : '') : ''"
                                    x-text="task?.name"></a>
-                                <span class="text-sm font-mono tabular-nums text-indigo-600" x-text="clock"></span>
+                                {{-- Время ведёт на «Фото рабочего дня» за сегодня (этап 3а), если страница открыта --}}
+                                @if (\App\Http\Controllers\WorkPhotoController::visible())
+                                    <a href="{{ route('work-photo.index', ['view' => 'me']) }}" title="Фото рабочего дня: как прошёл ваш день"
+                                       class="text-sm font-mono tabular-nums text-indigo-600 hover:text-indigo-800 hover:underline" x-text="clock" data-clock-photo></a>
+                                @else
+                                    <span class="text-sm font-mono tabular-nums text-indigo-600" x-text="clock"></span>
+                                @endif
                                 <button type="button" @click="pause()" :disabled="busy" title="Пауза"
                                         class="w-7 h-7 flex items-center justify-center rounded-lg text-indigo-500 hover:bg-indigo-100 transition-colors">
                                     <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg>

@@ -74,14 +74,16 @@ class DayPhoto
      * таймеры этих людей ищутся в тех же двух запросах по задачам.
      *
      * @param int[]|null $employeeIds чьи; null значит вся фирма
+     * @param CarbonImmutable|null $to до какой полуночи (не включая); без него один день.
+     *                                 Неделя и месяц (этап 3а) грузятся так же, одним разом
      * @return array<int, array> сотрудник => отрезки
      */
-    public function load(?array $employeeIds, CarbonImmutable $from): array
+    public function load(?array $employeeIds, CarbonImmutable $from, ?CarbonImmutable $to = null): array
     {
-        $to      = $from->addDay();
+        $to    ??= $from->addDay();
         $fromTs  = $from->getTimestamp();
         $toTs    = $to->getTimestamp();
-        $isToday = $this->now->getTimestamp() >= $fromTs && $this->now->getTimestamp() < $toTs;
+        $isToday = $this->now->getTimestamp() >= $fromTs && $this->now->getTimestamp() < $toTs; // сегодня внутри
 
         if ($employeeIds === []) {
             return [];

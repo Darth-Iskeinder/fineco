@@ -16,7 +16,9 @@ use App\Models\WorkClockSegment;
 use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\GroupColors;
 use App\Services\WorkPhoto\PeopleCircle;
+use App\Services\WorkPhoto\PeriodPhoto;
 use App\Services\WorkPhoto\TeamDay;
+use App\Services\WorkPhoto\WorkNorm;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
@@ -543,6 +545,172 @@ class WorkPhotoPageTest extends TestCase
         );
     }
 
+
+    // ── Этап 3а: неделя, месяц, норма ─────────────────────────────────────
+
+    public function test_norm_is_eight_hours_on_weekdays_and_grows_through_today(): void
+    {
+        $at  = fn (string $d) => CarbonImmutable::parse($d, DayPhoto::TIMEZONE);
+        $now = CarbonImmutable::now(); // вторник 01.12, 16:00 по Бишкеку
+
+        $this->assertSame(8 * 3600, WorkNorm::forDay($at('2026-11-30'), $now), 'понедельник');
+        $this->assertSame(0, WorkNorm::forDay($at('2026-11-28'), $now), 'суббота');
+        $this->assertSame(0, WorkNorm::forDay($at('2026-11-27'), $now), 'до начала записи');
+        $this->assertSame(0, WorkNorm::forDay($at('2026-12-02'), $now), 'завтра');
+        $this->assertSame(intdiv(8 * 3600 * 7, 9), WorkNorm::forDay($at('2026-12-01'), $now), '7 из 9 часов дня прошло');
+        $this->assertSame(0, WorkNorm::forDay($at('2026-12-01'), CarbonImmutable::parse('2026-12-01 02:00:00', 'UTC')), 'до 9:00');
+        $this->assertSame(50, WorkNorm::percent(4 * 3600, 8 * 3600));
+        $this->assertNull(WorkNorm::percent(3600, 0));
+    }
+
+    public function test_week_sums_its_days_and_counts_norm_only_for_weekdays_so_far(): void
+    {
+        $a = $this->planned('Выписки', 'Банк, касса, платежи');
+        $this->segment($a, '2026-11-30 03:00:00', '2026-11-30 05:00:00', 'paused');      // пн 09:00–11:00
+        $this->segment($a, '2026-11-30 17:30:00', '2026-11-30 18:30:00', 'completed');   // пн 23:30 – вт 00:30
+        $this->segment($a, '2026-12-01 04:00:00', '2026-12-01 05:00:00', 'paused');      // вт 10:00–11:00
+        $this->segment($a, '2026-12-01 06:00:00', '2026-12-01 09:00:00', WorkClockSegment::END_AUTO_STOP);
+
+        $week = (new PeriodPhoto(CarbonImmutable::now()))
+            ->build($this->accountant, PeriodPhoto::WEEK, CarbonImmutable::parse('2026-12-01', DayPhoto::TIMEZONE));
+
+        $this->assertSame('2026-11-30', $week['start']->format('Y-m-d'));
+        $this->assertSame('2026-12-06', $week['lastDay']->format('Y-m-d'));
+        $this->assertSame(['2026-11-30', '2026-12-01'], array_map(fn ($d) => $d['day']->format('Y-m-d'), $week['days']), 'будущих дней нет');
+
+        // Полночь делит отрезок, каждый день совпадает со своей страницей
+        foreach (['2026-11-30', '2026-12-01'] as $i => $date) {
+            $this->assertSame($this->photo($date)['recorded'], $week['days'][$i]['recorded'], $date);
+            $this->assertSame($this->photo($date)['unrecorded'], $week['days'][$i]['unrecorded'], $date);
+        }
+        $this->assertSame(2 * 3600 + 30 * 60, $week['days'][0]['recorded']);
+        $this->assertSame(30 * 60 + 3600, $week['days'][1]['recorded']);
+        $this->assertSame(4 * 3600, $week['recorded']);
+        $this->assertSame(3 * 3600, $week['stopped']);
+        $this->assertSame(1, $week['stoppedCount']);
+
+        $norm = 8 * 3600 + intdiv(8 * 3600 * 7, 9);
+        $this->assertSame($norm, $week['norm']);
+        $this->assertSame((int) round(4 * 3600 / $norm * 100), $week['percent']);
+        $this->assertSame(2, $week['worked']);
+
+        $this->assertSame([['name' => 'Банк, касса, платежи', 'seconds' => 4 * 3600]],
+            array_map(fn ($g) => ['name' => $g['name'], 'seconds' => $g['seconds']], $week['byGroup']), 'забытый таймер не в раскладке');
+        $this->assertSame($week['hours'], $week['days'][0]['bar']['hours'], 'часы у всех дней одни');
+    }
+
+    public function test_weekend_work_shows_without_norm_and_days_before_records_are_skipped(): void
+    {
+        $this->segment($this->planned('Субботняя'), '2026-11-28 05:00:00', '2026-11-28 06:00:00', 'completed');
+
+        $week = (new PeriodPhoto(CarbonImmutable::now()))
+            ->build($this->accountant, PeriodPhoto::WEEK, CarbonImmutable::parse('2026-11-28', DayPhoto::TIMEZONE));
+
+        $this->assertSame('2026-11-23', $week['start']->format('Y-m-d'));
+        $this->assertSame(['2026-11-28'], array_map(fn ($d) => $d['day']->format('Y-m-d'), $week['days']), 'воскресенье без работы не показываем');
+        $this->assertSame(0, $week['norm']);
+        $this->assertNull($week['percent']);
+        $this->assertNull($week['days'][0]['percent']);
+    }
+
+    public function test_month_lists_weekdays_without_timer_too(): void
+    {
+        $this->segment($this->planned('Первичка'), '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+
+        $month = (new PeriodPhoto(CarbonImmutable::now()))
+            ->build($this->accountant, PeriodPhoto::MONTH, CarbonImmutable::parse('2026-12-01', DayPhoto::TIMEZONE));
+
+        $this->assertSame('2026-12-01', $month['start']->format('Y-m-d'));
+        $this->assertCount(1, $month['days']);
+        $this->assertTrue($month['days'][0]['empty'], 'сегодня таймер ещё не запускали');
+        $this->assertSame(0, $month['worked']);
+
+        $nov = (new PeriodPhoto(CarbonImmutable::now()))
+            ->build($this->accountant, PeriodPhoto::MONTH, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $this->assertSame(['2026-11-30'], array_map(fn ($d) => $d['day']->format('Y-m-d'), $nov['days']));
+        $this->assertSame(8 * 3600, $nov['norm']);
+        $this->assertSame(13, $nov['percent']);
+    }
+
+    public function test_period_query_count_stays_at_three(): void
+    {
+        for ($i = 0; $i < 20; $i++) {
+            $start = CarbonImmutable::parse('2026-11-30 03:00:00')->addMinutes($i * 40);
+            $this->segment($i % 2 ? $this->planned('П' . $i) : $this->adhoc('В' . $i), $start, $start->addMinutes(30), 'completed');
+        }
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        $month = (new PeriodPhoto(CarbonImmutable::now()))
+            ->build($this->accountant, PeriodPhoto::MONTH, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+        $queries = count(DB::getQueryLog());
+        DB::disableQueryLog();
+
+        $this->assertSame(20 * 30 * 60, $month['recorded']);
+        $this->assertLessThanOrEqual(3, $queries, 'отрезки и две таблицы задач');
+    }
+
+    public function test_week_page_switches_and_walks_back_to_the_first_week(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $this->segment($this->planned('Выписки', 'Банк, касса, платежи'), '2026-11-30 03:00:00', '2026-11-30 05:00:00', 'paused');
+
+        $page = $this->actingAs($this->accountant, 'employee')->get(route('work-photo.index', ['period' => 'week']));
+        $page->assertOk()
+            ->assertSee($this->accountant->full_name . ' · неделя 30 ноября – 6 декабря')
+            ->assertSee('data-periods', false)
+            ->assertSee('Дни недели')
+            ->assertSee('Пн, 30 ноя')
+            ->assertSee('25% нормы', false)
+            ->assertSee('На что ушло время за неделю')
+            ->assertSee(route('work-photo.index', ['date' => '2026-11-28', 'period' => 'week']))
+            ->assertSee(route('work-photo.index', ['date' => '2026-11-30']), false)
+            ->assertDontSee('aria-label="Вперёд"', false);
+
+        // Неделя 23–29 ноября открывается по 28.11, раньше назад нельзя
+        $this->actingAs($this->accountant, 'employee')
+            ->get(route('work-photo.index', ['date' => '2026-11-28', 'period' => 'week']))
+            ->assertOk()
+            ->assertSee('неделя 23–29 ноября')
+            ->assertSee('На этой неделе таймер не запускали')
+            ->assertDontSee('aria-label="Назад"', false)
+            ->assertSee('aria-label="Вперёд"', false);
+
+        $this->actingAs($this->accountant, 'employee')
+            ->get(route('work-photo.index', ['period' => 'month', 'date' => '2026-11-30']))
+            ->assertOk()->assertSee('ноябрь 2026')->assertSee('Дни месяца');
+
+        // Мусор в period значит день
+        $this->actingAs($this->accountant, 'employee')
+            ->get(route('work-photo.index', ['period' => 'year', 'date' => '2026-11-30']))
+            ->assertOk()->assertSee('30 ноября, понедельник')->assertSee('Доля от нормы')->assertSee('25%');
+    }
+
+    public function test_team_tab_stays_daily_and_person_has_periods(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $manager = $this->employee(Role::MANAGER);
+
+        $this->actingAs($manager, 'employee')->get(route('work-photo.index', ['period' => 'week']))
+            ->assertOk()->assertSee('Команда · 1 декабря')->assertDontSee('data-periods', false);
+
+        $this->actingAs($manager, 'employee')
+            ->get(route('work-photo.index', ['employee' => $this->accountant->id, 'period' => 'week']))
+            ->assertOk()->assertSee($this->accountant->full_name . ' · неделя 30 ноября – 6 декабря')->assertSee('data-back', false);
+    }
+
+    public function test_header_timer_leads_to_own_day_when_page_is_open(): void
+    {
+        $this->tenant->setMicroworldEnabled(true);
+
+        $this->actingAs($this->accountant, 'employee')->get(route('microworld.index'))
+            ->assertOk()->assertDontSee('data-clock-photo', false);
+
+        $this->tenant->setWorkPhotoEnabled(true);
+        $this->actingAs($this->accountant->fresh(), 'employee')->get(route('microworld.index'))
+            ->assertOk()->assertSee('data-clock-photo', false)
+            ->assertSee(route('work-photo.index', ['view' => 'me']), false);
+    }
 
     // ── Помощники ─────────────────────────────────────────────────────────
 

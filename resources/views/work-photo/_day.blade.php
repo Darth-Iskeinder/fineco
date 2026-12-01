@@ -1,9 +1,10 @@
-{{-- День одного человека: три цифры, полоса, лента, раскладки. Ждёт: $photo, $isToday. --}}
+{{-- День одного человека: цифры, полоса, лента, раскладки. Ждёт: $photo, $isToday, $norm (секунды нормы). --}}
 @php
     use App\Http\Controllers\WorkPhotoController as Page;
     use App\Http\Controllers\MicroworldController as Words;
 
-    $rows = $photo['rows'];
+    $rows    = $photo['rows'];
+    $percent = \App\Services\WorkPhoto\WorkNorm::percent($photo['recorded'], $norm);
 @endphp
 
 <div class="rounded-2xl border border-slate-200 bg-white p-5" data-day-card>
@@ -16,12 +17,24 @@
             @endif
         </p>
     @else
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3" data-counters>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" data-counters>
             <div class="rounded-xl bg-emerald-50 px-3 py-2">
                 <p class="text-xs text-emerald-700">Записано по таймеру</p>
                 <p class="text-xl font-semibold text-emerald-700" data-recorded>{{ Page::duration($photo['recorded']) }}</p>
                 @if ($photo['running'])
                     <p class="text-xs text-emerald-700">таймер идёт сейчас</p>
+                @endif
+            </div>
+            <div class="rounded-xl bg-slate-50 px-3 py-2" data-norm>
+                <p class="text-xs text-slate-600">Доля от нормы</p>
+                @if ($percent !== null)
+                    <p class="text-xl font-semibold text-slate-700">{{ $percent }}%</p>
+                    <p class="text-xs text-slate-400">
+                        {{ $isToday && $norm < \App\Services\WorkPhoto\WorkNorm::DAY_SECONDS ? 'из ' . Page::duration($norm) . ' к этому часу' : 'из 8 ч' }}
+                    </p>
+                @else
+                    <p class="text-xl font-semibold text-slate-400">нет нормы</p>
+                    <p class="text-xs text-slate-400">{{ $photo['day']->isWeekend() ? 'выходной' : 'рабочий день ещё не начался' }}</p>
                 @endif
             </div>
             <div class="rounded-xl bg-slate-50 px-3 py-2">
@@ -120,26 +133,7 @@
 
         {{-- Раскладки --}}
         <div class="flex w-full flex-col gap-4 lg:w-80 lg:shrink-0">
-            @foreach (['byGroup' => 'На что ушло время', 'byClient' => 'По клиентам'] as $key => $title)
-                <div class="rounded-2xl border border-slate-200 bg-white p-5" data-share="{{ $key }}">
-                    <p class="text-sm font-medium text-slate-700">{{ $title }}</p>
-                    <div class="mt-3 space-y-3">
-                        @forelse ($photo[$key] as $s)
-                            <div>
-                                <div class="flex justify-between gap-3 text-sm">
-                                    <span class="text-slate-700">{{ $s['name'] }}</span>
-                                    <span class="shrink-0 font-semibold tabular-nums text-slate-800">{{ Page::duration($s['seconds']) }}</span>
-                                </div>
-                                <div class="mt-1 h-2 overflow-hidden rounded-full bg-slate-100">
-                                    <div class="h-full rounded-full" style="width: {{ $s['pct'] }}%; background: {{ $s['color'] ?? '#4F46E5' }}"></div>
-                                </div>
-                            </div>
-                        @empty
-                            <p class="text-sm text-slate-500">Засчитанного времени нет.</p>
-                        @endforelse
-                    </div>
-                </div>
-            @endforeach
+            @include('work-photo._shares', ['data' => $photo, 'suffix' => ''])
         </div>
     </div>
 @endif

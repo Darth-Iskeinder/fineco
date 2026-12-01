@@ -6,7 +6,9 @@ use App\Models\Employee;
 use App\Models\Tenant;
 use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\PeopleCircle;
+use App\Services\WorkPhoto\PeriodPhoto;
 use App\Services\WorkPhoto\TeamDay;
+use App\Services\WorkPhoto\WorkNorm;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
@@ -19,7 +21,8 @@ use Illuminate\View\View;
  * Этап 2а (01.12.2026): один день, три цифры. Этап 2б: полоса «День по часам», лента дня,
  * раскладки по группам БП и клиентам (DayFeed). Этап 5а: «Команда за день» (TeamDay) у тех,
  * кто видит не только себя (PeopleCircle), щелчок по человеку открывает его день
- * (?employee=, только из своего круга). Вендор, зашедший в фирму, видит всю фирму. Сотрудникам
+ * (?employee=, только из своего круга). Этап 3а: неделя и месяц человека (?period=week|month,
+ * PeriodPhoto) и доля от нормы (WorkNorm). Вендор, зашедший в фирму, видит всю фирму. Сотрудникам
  * страница открывается флагом фирмы (work-photo:access --on), Fineco открыта 01.12.2026.
  */
 class WorkPhotoController extends Controller
@@ -50,22 +53,74 @@ class WorkPhotoController extends Controller
             default                                           => 'me',
         };
 
-        $first = CarbonImmutable::parse(DayPhoto::FIRST_DAY, DayPhoto::TIMEZONE);
-        $prev  = $day->subDay();
-        $next  = $day->addDay();
+        // Неделя и месяц пока только у одного человека, команда за день (3б добавит её период)
+        $period = $view === 'team' ? 'day' : $this->period($request);
+        [$prev, $next] = $this->neighbours($period, $day, $today);
 
         return view('work-photo.index', [
             'view'     => $view,
             'hasTeam'  => $hasTeam,
+            'period'   => $period,
             'team'     => $view === 'team' ? (new TeamDay($now))->build($circle, $day) : null,
-            'photo'    => $view === 'team' ? null : (new DayPhoto($now))->build($employee, $day),
+            'photo'    => $view !== 'team' && $period === 'day' ? (new DayPhoto($now))->build($employee, $day) : null,
+            'range'    => $period !== 'day' ? (new PeriodPhoto($now))->build($employee, $period, $day) : null,
+            'norm'     => WorkNorm::forDay($day, $now),
             'employee' => $employee,
             'day'      => $day,
             'isToday'  => $day->equalTo($today),
-            'prev'     => $prev->gte($first) ? $prev : null,
-            'next'     => $next->lte($today) ? $next : null,
+            'hasToday' => $period === 'day' ? $day->equalTo($today) : PeriodPhoto::start($period, $day)->equalTo(PeriodPhoto::start($period, $today)),
+            'prev'     => $prev,
+            'next'     => $next,
         ]);
     }
+
+    /** ?period=week|month, иначе день. */
+    private function period(Request $request): string
+    {
+        return in_array($request->query('period'), [PeriodPhoto::WEEK, PeriodPhoto::MONTH], true)
+            ? $request->query('period')
+            : 'day';
+    }
+
+    /**
+     * Соседние день, неделя или месяц для стрелок. Неделя и месяц адресуются своим первым днём.
+     * Назад можно, пока в периоде есть дни записи, вперёд, пока период уже начался.
+     *
+     * @return array{0: ?CarbonImmutable, 1: ?CarbonImmutable}
+     */
+    private function neighbours(string $period, CarbonImmutable $day, CarbonImmutable $today): array
+    {
+        $first = CarbonImmutable::parse(DayPhoto::FIRST_DAY, DayPhoto::TIMEZONE);
+
+        if ($period === 'day') {
+            return [$day->subDay()->gte($first) ? $day->subDay() : null, $day->addDay()->lte($today) ? $day->addDay() : null];
+        }
+
+        $start = PeriodPhoto::start($period, $day);
+        $prev  = $period === PeriodPhoto::MONTH ? $start->subMonthNoOverflow() : $start->subWeek();
+        $next  = PeriodPhoto::end($period, $start);
+
+        // Неделя 23–29 ноября адресуется 28.11: раньше начала записи дату страница не примет
+        return [PeriodPhoto::end($period, $prev)->gt($first) ? $prev->max($first) : null, $next->lte($today) ? $next : null];
+    }
+
+    /** «неделя 1–7 декабря», «неделя 30 ноября – 6 декабря», «декабрь 2026». */
+    public static function periodTitle(array $range): string
+    {
+        [$a, $b] = [$range['start'], $range['lastDay']];
+
+        if ($range['period'] === PeriodPhoto::MONTH) {
+            return self::MONTHS[$a->month] . ' ' . $a->year;
+        }
+
+        return 'неделя ' . ($a->month === $b->month
+            ? $a->day . '–' . $b->day . ' ' . self::MONTHS_GEN[$b->month]
+            : $a->day . ' ' . self::MONTHS_GEN[$a->month] . ' – ' . $b->day . ' ' . self::MONTHS_GEN[$b->month]);
+    }
+
+    public const MONTHS = [1 => 'январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+
+    public const WEEKDAYS_SHORT = [1 => 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
     /**
      * Видна ли страница. Вендору всегда. Сотрудникам при включённом флаге фирмы и доступе к
