@@ -3,7 +3,6 @@
 namespace App\Services\WorkPhoto;
 
 use App\Models\Employee;
-use App\Models\WorkClockSegment;
 use Carbon\CarbonImmutable;
 
 /**
@@ -21,7 +20,7 @@ use Carbon\CarbonImmutable;
 class TeamDay
 {
     /** Сколько клиентов в «Самые тяжёлые клиенты». */
-    public const HEAVY_CLIENTS = 5;
+    public const HEAVY_CLIENTS = TeamTotals::HEAVY_CLIENTS;
 
     public function __construct(private readonly CarbonImmutable $now)
     {
@@ -34,14 +33,12 @@ class TeamDay
         $from   = DayPhoto::dayStart($day);
         $pieces = $photo->load($circle, $from);
 
-        $people = $this->people($circle, array_keys($pieces));
+        $people = self::people($circle, array_keys($pieces));
         $hours  = DayFeed::hourRange(array_merge([], ...array_values($pieces)), $from->getTimestamp());
         $rows   = [];
         $idle   = [];
         $now    = [];
-        $groups  = [];
-        $clients = [];
-        $workers = []; // клиент => кто над ним работал
+        $totals = new TeamTotals();
 
         foreach ($people as $person) {
             $mine = $pieces[$person->id] ?? [];
@@ -65,21 +62,9 @@ class TeamDay
                 'bar'        => $bar,
             ];
 
-            // Номер вне цикла: $person->id у модели идёт через магию, на тысячах отрезков это 4 мс
-            $id = $person->id;
+            $totals->add($person->id, TeamTotals::tally($mine));
 
             foreach ($mine as $p) {
-                if ($p['reason'] !== WorkClockSegment::END_AUTO_STOP) {
-                    $seconds = $p['end'] - $p['start'];
-                    $group   = (string) $p['task']['group'];
-                    $groups[$group] = ($groups[$group] ?? 0) + $seconds;
-
-                    if (($client = $p['task']['client']) !== null) {
-                        $clients[$client] = ($clients[$client] ?? 0) + $seconds;
-                        $workers[$client][$id] = true;
-                    }
-                }
-
                 if ($p['reason'] === DayPhoto::RUNNING) {
                     $now[] = [
                         'employee' => $person,
@@ -95,48 +80,16 @@ class TeamDay
         usort($now, fn ($a, $b) => $a['since'] <=> $b['since']);
 
         return ['rows' => $rows, 'idle' => $idle, 'now' => $now,
-            'hours'   => array_map(fn ($h) => sprintf('%02d:00', $h), range($hours[0], $hours[1])),
-            'total'   => array_sum(array_column($rows, 'recorded')),
-            'byGroup' => self::ranked($this->groups($groups)),
-            'heavy'   => array_slice(self::ranked(array_map(
-                fn ($name, $seconds) => ['name' => (string) $name, 'seconds' => $seconds, 'people' => count($workers[$name])],
-                array_keys($clients), $clients)), 0, self::HEAVY_CLIENTS)];
-    }
-
-    /** Секунды по группам в строки с цветом. Пустая и из одних пробелов сходятся в «Без группы». */
-    private function groups(array $seconds): array
-    {
-        $rows = [];
-
-        foreach ($seconds as $raw => $sec) {
-            $g = GroupColors::for((string) $raw);
-            $rows[$g['name']] ??= $g + ['seconds' => 0];
-            $rows[$g['name']]['seconds'] += $sec;
-        }
-
-        return $rows;
-    }
-
-    /** От большего к меньшему; pct для полоски от самого большого, part доля от суммы. */
-    private static function ranked(array $items): array
-    {
-        $items = array_values($items);
-        usort($items, fn ($a, $b) => [$b['seconds'], $a['name']] <=> [$a['seconds'], $b['name']]);
-
-        $max = max(1, $items[0]['seconds'] ?? 1);
-        $sum = max(1, array_sum(array_column($items, 'seconds')));
-
-        return array_map(fn ($i) => $i + [
-            'pct'  => round($i['seconds'] / $max * 100, 1),
-            'part' => (int) round($i['seconds'] / $sum * 100),
-        ], $items);
+            'hours' => array_map(fn ($h) => sprintf('%02d:00', $h), range($hours[0], $hours[1])),
+            'total' => array_sum(array_column($rows, 'recorded')),
+        ] + $totals->result();
     }
 
     /**
      * Люди круга: работающие сейчас и все, у кого в этот день есть отрезки (даже если потом
      * уволены). Роль подтягиваем в том же запросе.
      */
-    private function people(?array $circle, array $withTime)
+    public static function people(?array $circle, array $withTime)
     {
         return Employee::withTrashed()
             ->leftJoin('roles', 'roles.id', '=', 'employees.role_id')
@@ -150,6 +103,6 @@ class TeamDay
                 }
             })
             ->orderBy('employees.full_name')
-            ->get(['employees.id', 'employees.full_name', 'roles.display_name as role_name']);
+            ->get(['employees.id', 'employees.full_name', 'employees.created_at', 'employees.deleted_at', 'roles.display_name as role_name']);
     }
 }

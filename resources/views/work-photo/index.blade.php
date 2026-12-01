@@ -14,15 +14,17 @@
         'period'   => $period === 'day' ? null : $period,
     ], $change), fn ($v) => $v !== null));
 
+    $span  = $range ?? $teamRange; // неделя или месяц, человека или команды
     $title = match (true) {
+        $teamRange !== null => 'Команда · ' . Page::periodTitle($teamRange),
         $view === 'team'   => 'Команда · ' . Page::dayTitle($day),
         $range !== null    => $employee->full_name . ' · ' . Page::periodTitle($range),
         default            => $employee->full_name . ' · ' . Page::dayTitle($day),
     };
 
     $navLabel = match ($period) {
-        'week'  => $range['start']->format('d.m') . '–' . $range['lastDay']->format('d.m'),
-        'month' => mb_convert_case(Page::MONTHS[$range['start']->month], MB_CASE_TITLE) . ' ' . $range['start']->year,
+        'week'  => $span['start']->format('d.m') . '–' . $span['lastDay']->format('d.m'),
+        'month' => mb_convert_case(Page::MONTHS[$span['start']->month], MB_CASE_TITLE) . ' ' . $span['start']->year,
         default => $day->format('d.m.Y'),
     };
 @endphp
@@ -32,7 +34,7 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
             @if ($view === 'person')
-                <a href="{{ $url(['employee' => null, 'view' => null, 'period' => null]) }}" class="text-sm text-indigo-600 hover:text-indigo-800" data-back>← Команда</a>
+                <a href="{{ $url(['employee' => null, 'view' => null]) }}" class="text-sm text-indigo-600 hover:text-indigo-800" data-back>← Команда</a>
             @endif
             <h2 class="text-lg font-semibold text-slate-900">{{ $title }}</h2>
             <p class="text-sm text-slate-500">
@@ -41,17 +43,15 @@
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            @if ($view !== 'team')
-                {{-- День, неделя, месяц: дата остаётся, меняется только размах --}}
-                <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-sm" data-periods>
-                    @foreach (['day' => 'День', 'week' => 'Неделя', 'month' => 'Месяц'] as $key => $label)
-                        <a href="{{ $url(['period' => $key === 'day' ? null : $key]) }}"
-                           @class(['rounded-md px-2.5 py-1 font-medium',
-                                   'bg-slate-900 text-white' => $period === $key,
-                                   'text-slate-600 hover:bg-slate-50' => $period !== $key])>{{ $label }}</a>
-                    @endforeach
-                </div>
-            @endif
+            {{-- День, неделя, месяц: дата остаётся, меняется только размах --}}
+            <div class="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-sm" data-periods>
+                @foreach (['day' => 'День', 'week' => 'Неделя', 'month' => 'Месяц'] as $key => $label)
+                    <a href="{{ $url(['period' => $key === 'day' ? null : $key]) }}"
+                       @class(['rounded-md px-2.5 py-1 font-medium',
+                               'bg-slate-900 text-white' => $period === $key,
+                               'text-slate-600 hover:bg-slate-50' => $period !== $key])>{{ $label }}</a>
+                @endforeach
+            </div>
 
             @unless ($hasToday)
                 <a href="{{ $url(['date' => null]) }}" class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700 hover:bg-slate-50">Сегодня</a>
@@ -77,7 +77,7 @@
         {{-- Вкладки у того, кто видит не только себя --}}
         <div class="flex flex-wrap gap-2" data-tabs>
             @foreach (['team' => 'Команда', 'me' => 'Мой день'] as $key => $label)
-                <a href="{{ $url(['view' => $key === 'me' ? 'me' : null, 'period' => null]) }}"
+                <a href="{{ $url(['view' => $key === 'me' ? 'me' : null]) }}"
                    @class(['rounded-full border px-4 py-1.5 text-sm font-medium transition-colors',
                            'border-slate-900 bg-slate-900 text-white' => $view === $key,
                            'border-slate-200 bg-white text-slate-700 hover:bg-slate-50' => $view !== $key])>{{ $label }}</a>
@@ -85,7 +85,9 @@
         </div>
     @endif
 
-    @if ($view === 'team')
+    @if ($teamRange !== null)
+        @include('work-photo._team_period', ['teamRange' => $teamRange, 'url' => $url])
+    @elseif ($view === 'team')
         @include('work-photo._team', ['team' => $team, 'isToday' => $isToday, 'url' => $url])
     @elseif ($range !== null)
         @include('work-photo._period', ['range' => $range, 'url' => $url])

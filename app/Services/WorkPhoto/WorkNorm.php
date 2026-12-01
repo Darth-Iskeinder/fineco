@@ -13,7 +13,9 @@ use Carbon\CarbonImmutable;
  *  - праздников в системе нет, пока они считаются будними днями;
  *  - сегодня норма растёт вместе с рабочим днём: с 9:00 до 18:00 равномерно до 8 часов. Так
  *    в обед доля не прыгает и не надо гадать, когда у фирмы перерыв;
- *  - будущие дни и дни до начала записи (DayPhoto::FIRST_DAY) без нормы: сравнивать не с чем.
+ *  - будущие дни и дни до начала записи (DayPhoto::FIRST_DAY) без нормы: сравнивать не с чем;
+ *  - до дня, когда человека завели в системе, и с дня увольнения нормы нет (этап 3б): иначе
+ *    новичок с середины месяца выглядел бы недорабатывающим.
  */
 class WorkNorm
 {
@@ -23,10 +25,35 @@ class WorkNorm
 
     private const TO_HOUR = 18;
 
-    /** @param CarbonImmutable $dayStart полночь дня по Бишкеку */
-    public static function forDay(CarbonImmutable $dayStart, CarbonImmutable $now): int
+    /**
+     * С какой полуночи по какую (не включая) человек работает в фирме. Считается раз на
+     * человека, дальше forDay сравнивает числа.
+     *
+     * @return array{0: int, 1: ?int}
+     */
+    public static function employment(object $employee): array
     {
-        if ($dayStart->isWeekend() || $dayStart->lt(CarbonImmutable::parse(DayPhoto::FIRST_DAY, DayPhoto::TIMEZONE))) {
+        $day = fn ($at) => $at ? DayPhoto::dayStart(CarbonImmutable::parse($at))->getTimestamp() : null;
+
+        return [$day($employee->created_at) ?? 0, $day($employee->deleted_at ?? null)];
+    }
+
+    /**
+     * @param CarbonImmutable $dayStart полночь дня по Бишкеку
+     * @param array|null      $employment из employment(): без него норма как у работающего
+     */
+    public static function forDay(CarbonImmutable $dayStart, CarbonImmutable $now, ?array $employment = null): int
+    {
+        if ($employment !== null && ($dayStart->getTimestamp() < $employment[0]
+                || ($employment[1] !== null && $dayStart->getTimestamp() >= $employment[1]))) {
+            return 0;
+        }
+
+        // Первый день записи как число: на месяце фирмы forDay зовут сотни раз
+        static $first = null;
+        $first ??= CarbonImmutable::parse(DayPhoto::FIRST_DAY, DayPhoto::TIMEZONE)->getTimestamp();
+
+        if ($dayStart->getTimestamp() < $first || $dayStart->isWeekend()) {
             return 0;
         }
 

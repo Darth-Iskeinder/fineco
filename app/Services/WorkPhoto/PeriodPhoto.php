@@ -49,8 +49,9 @@ class PeriodPhoto
         $to   = $end->min($today->addDay());
 
         $photo  = new DayPhoto($this->now);
+        $hired  = WorkNorm::employment($employee);
         $pieces = $from->lt($to) ? $photo->load([(int) $employee->id], $from, $to)[$employee->id] ?? [] : [];
-        $byDay  = $this->byDay($pieces, $from, $to);
+        $byDay  = self::byDay($pieces, $from, $to);
 
         // Часы полос общие на весь период, чтобы дни стояли друг под другом
         $hours = [24, 0];
@@ -65,7 +66,7 @@ class PeriodPhoto
 
         for ($d = $from; $d->lt($to); $d = $d->addDay()) {
             $list = $byDay[$d->getTimestamp()] ?? [];
-            $norm = WorkNorm::forDay($d, $this->now);
+            $norm = WorkNorm::forDay($d, $this->now, $hired);
 
             $totals['norm'] += $norm;
 
@@ -116,7 +117,7 @@ class PeriodPhoto
      * Отрезки по дням: полночь дня => отрезки, обрезанные по его границам. Бишкек живёт без
      * перехода на летнее время, поэтому сутки всегда 86 400 секунд.
      */
-    private function byDay(array $pieces, CarbonImmutable $from, CarbonImmutable $to): array
+    public static function byDay(array $pieces, CarbonImmutable $from, CarbonImmutable $to): array
     {
         $first = $from->getTimestamp();
         $last  = $to->getTimestamp();

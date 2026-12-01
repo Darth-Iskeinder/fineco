@@ -8,6 +8,7 @@ use App\Services\WorkPhoto\DayPhoto;
 use App\Services\WorkPhoto\PeopleCircle;
 use App\Services\WorkPhoto\PeriodPhoto;
 use App\Services\WorkPhoto\TeamDay;
+use App\Services\WorkPhoto\TeamPeriod;
 use App\Services\WorkPhoto\WorkNorm;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
@@ -22,7 +23,8 @@ use Illuminate\View\View;
  * раскладки по группам БП и клиентам (DayFeed). Этап 5а: «Команда за день» (TeamDay) у тех,
  * кто видит не только себя (PeopleCircle), щелчок по человеку открывает его день
  * (?employee=, только из своего круга). Этап 3а: неделя и месяц человека (?period=week|month,
- * PeriodPhoto) и доля от нормы (WorkNorm). Вендор, зашедший в фирму, видит всю фирму. Сотрудникам
+ * PeriodPhoto) и доля от нормы (WorkNorm). Этап 3б: команда за неделю и месяц (TeamPeriod),
+ * в месяце сравнение с прошлым, когда тот записан целиком. Вендор, зашедший в фирму, видит всю фирму. Сотрудникам
  * страница открывается флагом фирмы (work-photo:access --on), Fineco открыта 01.12.2026.
  */
 class WorkPhotoController extends Controller
@@ -53,18 +55,26 @@ class WorkPhotoController extends Controller
             default                                           => 'me',
         };
 
-        // Неделя и месяц пока только у одного человека, команда за день (3б добавит её период)
-        $period = $view === 'team' ? 'day' : $this->period($request);
+        $period = $this->period($request);
         [$prev, $next] = $this->neighbours($period, $day, $today);
+
+        $range = $view !== 'team' && $period !== 'day' ? (new PeriodPhoto($now))->build($employee, $period, $day) : null;
+
+        // Месяц человека: доля нормы прошлого месяца рядом, когда тот записан целиком
+        if ($range && $period === PeriodPhoto::MONTH && TeamPeriod::comparable($range['start'])) {
+            $range['before'] = (new TeamPeriod($now))->previousMonth([(int) $employee->id], $range['start'])[$employee->id]['percent'] ?? null;
+            $range['prevStart'] = $range['start']->subMonthNoOverflow();
+        }
 
         return view('work-photo.index', [
             'view'     => $view,
             'hasTeam'  => $hasTeam,
             'period'   => $period,
-            'team'     => $view === 'team' ? (new TeamDay($now))->build($circle, $day) : null,
+            'team'     => $view === 'team' && $period === 'day' ? (new TeamDay($now))->build($circle, $day) : null,
+            'teamRange'=> $view === 'team' && $period !== 'day' ? (new TeamPeriod($now))->build($circle, $period, $day) : null,
             'photo'    => $view !== 'team' && $period === 'day' ? (new DayPhoto($now))->build($employee, $day) : null,
-            'range'    => $period !== 'day' ? (new PeriodPhoto($now))->build($employee, $period, $day) : null,
-            'norm'     => WorkNorm::forDay($day, $now),
+            'range'    => $range,
+            'norm'     => WorkNorm::forDay($day, $now, WorkNorm::employment($employee)),
             'employee' => $employee,
             'day'      => $day,
             'isToday'  => $day->equalTo($today),
@@ -119,6 +129,9 @@ class WorkPhotoController extends Controller
     }
 
     public const MONTHS = [1 => 'январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+
+    /** «в ноябре 62%»: сравнение с прошлым месяцем. */
+    public const MONTHS_PREP = [1 => 'в январе', 'в феврале', 'в марте', 'в апреле', 'в мае', 'в июне', 'в июле', 'в августе', 'в сентябре', 'в октябре', 'в ноябре', 'в декабре'];
 
     public const WEEKDAYS_SHORT = [1 => 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 

@@ -28,6 +28,11 @@
                 @if ($range['percent'] !== null)
                     <p class="text-xl font-semibold text-slate-700">{{ $range['percent'] }}%</p>
                     <p class="text-xs text-slate-400">из {{ Page::duration($range['norm']) }}</p>
+                    @if (array_key_exists('before', $range))
+                        <p class="text-xs text-slate-500" data-before>
+                            {{ Page::MONTHS_PREP[$range['prevStart']->month] }} {{ $range['before'] !== null ? $range['before'] . '%' : 'нормы не было' }}
+                        </p>
+                    @endif
                 @else
                     <p class="text-xl font-semibold text-slate-400">нет нормы</p>
                     <p class="text-xs text-slate-400">будних дней с записью таймера нет</p>
