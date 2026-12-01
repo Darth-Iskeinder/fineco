@@ -458,6 +458,53 @@ class WorkPhotoPageTest extends TestCase
         }
     }
 
+    public function test_team_totals_by_group_and_heaviest_clients(): void
+    {
+        $second = $this->employee(Role::ACCOUNTANT);
+
+        // Главный клиент: два человека, 1 ч + 30 мин; забытый таймер не идёт в итоги
+        $this->segment($this->planned('Выписки', 'Банк, касса, платежи'), '2026-11-30 03:00:00', '2026-11-30 04:00:00', 'paused');
+        $this->segment($this->planned('Первичка', 'Сбор и первичка'), '2026-11-30 04:00:00', '2026-11-30 04:30:00', 'completed', ['employee_id' => $second->id]);
+        $this->segment($this->planned('Забыли'), '2026-11-30 08:00:00', '2026-11-30 14:00:00', WorkClockSegment::END_AUTO_STOP);
+
+        // Ещё шесть клиентов поменьше, в топ попадут пять
+        for ($i = 1; $i <= 6; $i++) {
+            $client = Client::create(['name' => 'Клиент ' . $i . ' ' . uniqid(), 'inn' => 'HEAVY' . $i . substr(uniqid(), -6)]);
+            $task   = $this->adhoc('Разовая ' . $i);
+            $task->forceFill(['client_id' => $client->id])->saveQuietly();
+            $start  = CarbonImmutable::parse('2026-11-30 06:00:00')->addMinutes($i * 10);
+            $this->segment($task, $start, $start->addMinutes($i), 'completed', ['employee_id' => $second->id]);
+        }
+
+        $team = (new TeamDay(CarbonImmutable::now()))->build(null, CarbonImmutable::parse('2026-11-30', DayPhoto::TIMEZONE));
+
+        $this->assertSame(3600 + 1800 + 21 * 60, $team['total']);
+
+        $groups = collect($team['byGroup'])->keyBy('name');
+        $this->assertSame(3600, $groups['Банк, касса, платежи']['seconds']);
+        $this->assertSame(1800, $groups['Сбор и первичка']['seconds']);
+        $this->assertSame(21 * 60, $groups[GroupColors::NONE]['seconds'], 'забытые 6 часов не вошли');
+        $this->assertSame('Банк, касса, платежи', $team['byGroup'][0]['name']);
+        $this->assertSame(54, $team['byGroup'][0]['part'], '3600 из 6660 секунд');
+
+        $this->assertCount(TeamDay::HEAVY_CLIENTS, $team['heavy']);
+        $this->assertSame($this->client->name, $team['heavy'][0]['name']);
+        $this->assertSame(5400, $team['heavy'][0]['seconds']);
+        $this->assertSame(2, $team['heavy'][0]['people']);
+        $this->assertStringStartsWith('Клиент 6 ', $team['heavy'][1]['name']);
+        $this->assertStringStartsWith('Клиент 3 ', $team['heavy'][4]['name'], 'клиенты 1 и 2 за бортом');
+
+        $this->tenant->setWorkPhotoEnabled(true);
+        $this->actingAs($this->employee(Role::MANAGER), 'employee')
+            ->get(route('work-photo.index', ['date' => '2026-11-30']))
+            ->assertOk()
+            ->assertSee('Куда уходит время')
+            ->assertSee('всего записано 1 ч 51 мин')
+            ->assertSee('Самые тяжёлые клиенты')
+            ->assertSee($this->client->name)
+            ->assertSee('2 человека');
+    }
+
     public function test_team_query_count_does_not_grow_with_people(): void
     {
         for ($e = 0; $e < 8; $e++) {
