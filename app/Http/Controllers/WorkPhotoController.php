@@ -114,10 +114,17 @@ class WorkPhotoController extends Controller
         $start = (int) $data['start'];
         $end   = (int) $data['end'];
 
+        // Промежуток с экрана должен лежать внутри настоящего пробела, точного совпадения не
+        // ждём: сегодня последний пробел тянется до «сейчас» и, пока человек выбирал кнопку,
+        // стал длиннее (Аделя, Fineco, 03.12.2026: каждое нажатие давало 422). Подписываем
+        // то, что было на экране. Если там уже шёл таймер, пробела нет: просим обновить.
         $gap = collect((new DayPhoto($now))->build($me, $day)['feed'])
-            ->first(fn ($row) => $row['type'] === 'gap' && $row['start'] === $start && $row['end'] === $end);
+            ->first(fn ($row) => $row['type'] === 'gap' && $row['start'] <= $start && $end <= $row['end']);
 
-        abort_if($gap === null, 422, 'Такого пробела в этом дне нет. Обновите страницу.');
+        if ($gap === null) {
+            return redirect()->to(url()->previous())
+                ->with('error', 'Этот промежуток изменился, пока страница была открыта. Обновите страницу и выберите ещё раз.');
+        }
 
         DB::transaction(function () use ($me, $start, $end, $data) {
             // Подписи не накладываются: прежняя на этом промежутке уходит

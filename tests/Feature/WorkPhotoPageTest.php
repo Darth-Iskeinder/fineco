@@ -934,11 +934,39 @@ class WorkPhotoPageTest extends TestCase
         $this->assertSame(0, WorkGapLabel::count());
         $this->assertSame(8 * 3600 - 7200, $this->photo('2026-11-30')['unrecorded']);
 
-        // Выдуманный промежуток и чужая кнопка не проходят
+        // Промежуток, залезающий на работу по таймеру, не проходит: понятная надпись, а не
+        // страница ошибки. Чужая кнопка тоже не проходит.
         $this->actingAs($this->accountant, 'employee')
-            ->post(route('work-photo.label'), ['start' => $gap['start'] + 60] + $gap + ['label' => 'lunch'])->assertStatus(422);
+            ->from(route('work-photo.index', ['date' => '2026-11-30']))
+            ->post(route('work-photo.label'), ['end' => $gap['end'] + 600] + $gap + ['label' => 'lunch'])
+            ->assertRedirect(route('work-photo.index', ['date' => '2026-11-30']))
+            ->assertSessionHas('error');
+        $this->assertSame(0, WorkGapLabel::count());
         $this->actingAs($this->accountant, 'employee')
             ->post(route('work-photo.label'), $gap + ['label' => 'vacation'])->assertSessionHasErrors('label');
+    }
+
+    /**
+     * Сегодня последний промежуток тянется до «сейчас», и пока человек выбирал кнопку, его
+     * конец ушёл вперёд. Раньше сервер искал точное совпадение и отвечал 422 (Аделя, Fineco,
+     * 03.12.2026). Подпись того, что человек видел на экране, должна проходить.
+     */
+    public function test_label_on_todays_growing_gap_survives_the_minute_spent_choosing(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $this->segment($this->planned('Выписки'), '2026-12-01 03:00:00', '2026-12-01 04:00:00', 'paused');
+
+        // Страницу открыли в 10:00 UTC (16:00 Бишкек): промежуток 04:00–10:00, тянется до сейчас
+        $seen = ['date' => '2026-12-01', 'start' => strtotime('2026-12-01 04:00:00 UTC'), 'end' => strtotime('2026-12-01 10:00:00 UTC')];
+
+        Carbon::setTestNow('2026-12-01 10:03:00');
+
+        $this->actingAs($this->accountant, 'employee')
+            ->from(route('work-photo.index'))
+            ->post(route('work-photo.label'), $seen + ['label' => 'calls'])
+            ->assertRedirect(route('work-photo.index') . '#gap-' . $seen['start']);
+
+        $this->assertSame(1, WorkGapLabel::count());
     }
 
     public function test_manager_sees_label_but_cannot_set_it_for_someone(): void
@@ -954,10 +982,13 @@ class WorkPhotoPageTest extends TestCase
             ->get(route('work-photo.index', ['employee' => $this->accountant->id, 'date' => '2026-11-30']))
             ->assertOk()->assertSee('Совещание')->assertDontSee('data-gap-buttons', false);
 
-        // Его собственный день этого пробела не знает
+        // Подпись всегда пишется на того, кто нажал: день бухгалтера она не трогает. У
+        // руководителя этот час пустой в его собственном дне, и подпись ложится туда.
         $this->actingAs($manager, 'employee')->post(route('work-photo.label'), [
             'date' => '2026-11-30', 'start' => strtotime('2026-11-30 04:00:00 UTC'), 'end' => strtotime('2026-11-30 05:00:00 UTC'), 'label' => 'lunch',
-        ])->assertStatus(422);
+        ])->assertRedirect();
+        $this->assertSame(['meeting'], WorkGapLabel::where('employee_id', $this->accountant->id)->pluck('label')->all());
+        $this->assertSame(['lunch'], WorkGapLabel::where('employee_id', $manager->id)->pluck('label')->all());
 
         $this->tenant->setWorkPhotoEnabled(false);
         $this->actingAs($this->accountant->fresh(), 'employee')->post(route('work-photo.label'), [
