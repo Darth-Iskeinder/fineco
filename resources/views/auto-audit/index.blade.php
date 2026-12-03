@@ -53,6 +53,8 @@
     $filters = array_filter(['period' => $period, 'rule' => $rule, 'answer' => $unanswered ? 'none' : null]);
 @endphp
 
+@include('auto-audit._keep-place')
+
 <div class="space-y-4" x-data="autoAuditDocs()" @keydown.escape.window="closeDocViewer()">
 
     <div class="bg-white rounded-2xl shadow-sm border border-slate-200/50">
@@ -116,6 +118,8 @@
                            title="Период, за который составлены документы. Отчёт за июль сдают в августе, и он здесь в июле.">Период</label>
                     <select id="period" name="period" onchange="this.form.submit()"
                             class="rounded-lg border border-slate-200 text-sm px-3 py-2">
+                        {{-- Всё, что не сошлось, разом: без перебора месяцев и кварталов. Строки идут по периодам, свежие сверху. --}}
+                        <option value="{{ $allPeriods }}" @selected($period === $allPeriods)>Все периоды</option>
                         @foreach ($periods as $key => $label)
                             <option value="{{ $key }}" @selected($period === $key)>{{ $label }}</option>
                         @endforeach
@@ -197,7 +201,10 @@
                             $findingState = $finding?->state($result);
                         @endphp
                         {{-- Принятое остаётся на странице, но серым: смотреть на него больше не нужно. --}}
-                        <tr @class(['align-top', 'opacity-60' => $findingState === AutoAuditFinding::ACCEPTED])>
+                        {{-- id для ссылки из карточки клиента (?row=…#result-…): строка подсвечена и не уходит под шапку.
+                             Стили в style, а не классами: так не нужна пересборка Tailwind. --}}
+                        <tr id="result-{{ $result->id }}" style="scroll-margin-top: 6rem;{{ $highlight === $result->id ? ' background-color: #fefce8;' : '' }}"
+                            @class(['align-top', 'opacity-60' => $findingState === AutoAuditFinding::ACCEPTED])>
                             {{-- У «нет документа» строка общая для всех проверок клиента: номера столбиком. --}}
                             <td class="px-4 py-3 text-slate-700 space-y-1">
                                 @foreach ($result->ruleNumbers() as $number)
@@ -311,7 +318,8 @@
                                         @if ($findingState !== AutoAuditFinding::ACCEPTED)
                                             <div class="flex items-start gap-2 pt-1">
                                                 {{-- Кнопка гаснет после первого нажатия: двойной клик давал два одинаковых решения. --}}
-                                                <form method="POST" action="{{ route('auto-audit.findings.accept', $finding) }}" onsubmit="this.querySelector('button').disabled = true">
+                                                {{-- data-keep-place: после ответа сервера страница встаёт на эту же строку (_keep-place). --}}
+                                                <form method="POST" action="{{ route('auto-audit.findings.accept', $finding) }}" data-keep-place="result-{{ $result->id }}" onsubmit="this.querySelector('button').disabled = true">
                                                     @csrf
                                                     <input type="hidden" name="result_id" value="{{ $result->id }}">
                                                     <button type="submit" class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100 disabled:opacity-50 transition-colors">Принять</button>
@@ -319,7 +327,7 @@
                                                 {{-- Комментарий обязателен: бухгалтеру надо понять, что не так. --}}
                                                 <details class="flex-1">
                                                     <summary class="inline-block px-2 py-1 rounded-lg bg-red-50 text-red-700 font-semibold cursor-pointer" style="list-style: none">Не принято</summary>
-                                                    <form method="POST" action="{{ route('auto-audit.findings.reject', $finding) }}" class="mt-2 space-y-2" onsubmit="this.querySelector('button').disabled = true">
+                                                    <form method="POST" action="{{ route('auto-audit.findings.reject', $finding) }}" data-keep-place="result-{{ $result->id }}" class="mt-2 space-y-2" onsubmit="this.querySelector('button').disabled = true">
                                                         @csrf
                                                         <input type="hidden" name="result_id" value="{{ $result->id }}">
                                                         <textarea name="body" rows="3" required maxlength="2000" placeholder="Что не так с ответом"
@@ -336,6 +344,45 @@
                     @endforeach
                 </tbody>
             </table>
+        @endif
+
+        @if ($results->hasPages())
+            @php
+                // Номера страниц: первая, последняя и по две вокруг текущей, разрывы многоточием.
+                $current = $results->currentPage();
+                $last    = $results->lastPage();
+                $pages   = collect([1, $last, ...range(max(1, $current - 2), min($last, $current + 2))])->unique()->sort()->values();
+                $pagerLink = 'min-w-[2rem] text-center px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors';
+            @endphp
+            {{-- Своя разметка вместо $results->links(): шаблон пагинации живёт в vendor, и Vite не
+                 собирает его классы. Здесь только классы, которые уже есть в сборке. --}}
+            <nav aria-label="Страницы таблицы" class="px-6 py-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-3">
+                <span class="text-xs text-slate-500">
+                    Строки {{ $results->firstItem() }}–{{ $results->lastItem() }} из {{ $results->total() }}
+                </span>
+                <div class="flex items-center gap-1">
+                    @if ($results->onFirstPage())
+                        <span class="{{ $pagerLink }} border-slate-200 text-slate-300" aria-disabled="true">Назад</span>
+                    @else
+                        <a href="{{ $results->previousPageUrl() }}" rel="prev" class="{{ $pagerLink }} border-slate-200 text-slate-600 hover:bg-slate-50">Назад</a>
+                    @endif
+                    @foreach ($pages as $i => $number)
+                        @if ($i > 0 && $number - $pages[$i - 1] > 1)
+                            <span class="px-1 text-xs text-slate-400">…</span>
+                        @endif
+                        @if ($number === $current)
+                            <span class="{{ $pagerLink }} border-indigo-200 bg-indigo-50 text-indigo-700" aria-current="page">{{ $number }}</span>
+                        @else
+                            <a href="{{ $results->url($number) }}" class="{{ $pagerLink }} border-slate-200 text-slate-600 hover:bg-slate-50">{{ $number }}</a>
+                        @endif
+                    @endforeach
+                    @if ($results->hasMorePages())
+                        <a href="{{ $results->nextPageUrl() }}" rel="next" class="{{ $pagerLink }} border-slate-200 text-slate-600 hover:bg-slate-50">Вперёд</a>
+                    @else
+                        <span class="{{ $pagerLink }} border-slate-200 text-slate-300" aria-disabled="true">Вперёд</span>
+                    @endif
+                </div>
+            </nav>
         @endif
     </div>
 

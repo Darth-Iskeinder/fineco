@@ -23,6 +23,8 @@
     $with = fn (array $change) => array_filter(array_merge($filters, $change), fn ($v) => $v !== null && $v !== '');
 @endphp
 
+@include('auto-audit._keep-place')
+
 <div class="space-y-4" x-data="autoAuditClients()" @keydown.escape.window="close()">
 
     <div class="bg-white rounded-2xl shadow-sm border border-slate-200/50">
@@ -95,7 +97,7 @@
     {{-- Ответы бухгалтеров ждут решения руководителя, за любой месяц. Стоит первым: это его
          дела, и решать их можно прямо здесь (13.10.2026). --}}
     @if ($queue)
-        <div class="bg-white rounded-2xl shadow-sm border border-violet-200" x-data="{ more: false }" data-queue>
+        <div class="bg-white rounded-2xl shadow-sm border border-violet-200" x-data="{ more: window.autoAuditKeep?.expand === 'queue' }" data-queue>
             <div class="px-6 py-4 flex flex-wrap items-baseline justify-between gap-2">
                 <h2 class="text-[15px] font-semibold text-slate-800">
                     Ждут вашего решения: {{ Board::count(count($queue), ['ответ бухгалтера', 'ответа бухгалтеров', 'ответов бухгалтеров']) }}
@@ -109,7 +111,7 @@
                         $finding = $issue['finding'];
                         $answer  = $finding->messages->last();
                     @endphp
-                    <li class="px-6 py-3 space-y-1 text-sm" @if ($i >= 5) x-show="more" style="display: none" @endif>
+                    <li id="queue-{{ $finding->id }}" class="px-6 py-3 space-y-1 text-sm" @if ($i >= 5) x-show="more" style="display: none" @endif>
                         <div class="flex flex-wrap items-baseline gap-x-2">
                             <button type="button" class="font-medium text-slate-900 hover:text-indigo-700 text-left"
                                     @click="open({{ $result->client_id }}, '{{ $result->period_to->format('Y-m') }}')">{{ $result->client->name }}</button>
@@ -136,7 +138,7 @@
                             </div>
                         @endif
                         @if ($canDecide)
-                            @include('auto-audit._decide', ['finding' => $finding, 'result' => $result])
+                            @include('auto-audit._decide', ['finding' => $finding, 'result' => $result, 'keep' => ['place' => 'queue-' . $finding->id, 'expand' => $i >= 5 ? 'queue' : null]])
                         @endif
                     </li>
                 @endforeach
@@ -230,7 +232,7 @@
                 <tbody class="divide-y divide-slate-100">
                     @foreach ($rows as $row)
                         @php $cell = $row['cells'][$key]; $client = $row['client']; @endphp
-                        <tr class="cursor-pointer hover:bg-slate-50" :class="openId === {{ $client->id }} && 'bg-indigo-50'"
+                        <tr id="board-client-{{ $client->id }}" class="cursor-pointer hover:bg-slate-50" :class="openId === {{ $client->id }} && 'bg-indigo-50'"
                             @click="open({{ $client->id }}, '{{ $key }}')">
                             <td class="px-4 py-2">
                                 <span class="inline-grid place-items-center w-[26px] h-[22px] rounded-md text-[11px] font-bold {{ Page::STYLES[$cell['status']]['cell'] }}"
@@ -303,6 +305,15 @@
             error: '',
             // Ответ на старый клик не должен затереть карточку, открытую позже.
             request: 0,
+
+            // Решение приняли в карточке: после возврата открываем её снова (_keep-place).
+            init() {
+                const card = window.autoAuditKeep?.card;
+
+                if (card) {
+                    this.open(Number(card.client), card.month);
+                }
+            },
 
             async open(clientId, month) {
                 const request = ++this.request;

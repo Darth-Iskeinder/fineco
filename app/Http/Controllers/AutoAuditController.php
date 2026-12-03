@@ -15,6 +15,7 @@ use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
@@ -28,9 +29,15 @@ use Illuminate\View\View;
  *
  * Фильтров три, все в адресе страницы и работают вместе:
  *   - отчётный период, то есть период, за который составлены документы, а не месяц
- *     задачи. По умолчанию самый свежий;
+ *     задачи. По умолчанию самый свежий. Есть пункт «Все периоды» (03.12.2026): так
+ *     видно разом всё, что не сошлось, без перебора месяцев и кварталов;
  *   - проверка. По умолчанию все;
  *   - статус. По умолчанию все.
+ *
+ * Таблица выводится по PER_PAGE строк (03.12.2026). Плитки и «Без ответа» считаются по
+ * всем строкам фильтра, рисуется только страница: на замере дорогой была вёрстка, а не
+ * загрузка (8 600 строк за все периоды: 15,8 с на ноутбуке, на бою в 12 раз дольше).
+ * Параметр row открывает страницу, где лежит эта строка: на него ведёт карточка клиента.
  *
  * Запустить проверку со страницы нельзя: прогон идёт только командой `autoaudit:run`,
  * ночью по крону или руками в терминале. Пока он идёт, страница показывает это и сама
@@ -54,6 +61,12 @@ class AutoAuditController extends Controller
      */
     private const NIGHTLY_LATE_HOURS = 36;
 
+    /** Строк таблицы на одной странице. */
+    public const PER_PAGE = 100;
+
+    /** Значение фильтра периода «Все периоды». */
+    public const ALL_PERIODS = 'all';
+
     public function index(Request $request): View
     {
         $this->allowedOnly();
@@ -71,9 +84,11 @@ class AutoAuditController extends Controller
 
         $period = $request->query('period');
 
-        if (!is_string($period) || !array_key_exists($period, $periods)) {
+        if (!is_string($period) || ($period !== self::ALL_PERIODS && !array_key_exists($period, $periods))) {
             $period = array_key_first($periods);
         }
+
+        $allPeriods = $period === self::ALL_PERIODS;
 
         $rule = $request->query('rule');
 
@@ -92,9 +107,23 @@ class AutoAuditController extends Controller
             ->filter(fn (AutoAuditResult $r) => $rule === null || in_array((int) $rule, $r->ruleNumbers(), true));
 
         $showFindings = $this->findingsVisible();
-        $findings     = $showFindings ? $this->openFindings($inPeriodAndRule) : [];
 
-        $awaiting = fn (AutoAuditResult $r) => isset($findings[$r->key()]) && $findings[$r->key()]->awaitsAnswer($r);
+        // Ключ строки (по нему ищется находка) считаем один раз и только там, где находка
+        // бывает: у «Совпало», скана и прочих её нет, а таких строк большинство. Ключ не
+        // дешёвый, в нём разбор списка файлов, а нужен он в трёх местах ниже.
+        $keys = $showFindings
+            ? $inPeriodAndRule
+                ->filter(fn (AutoAuditResult $r) => in_array($r->outcome, AutoAuditResult::FINDING_OUTCOMES, true))
+                ->mapWithKeys(fn (AutoAuditResult $r) => [$r->id => $r->key()])
+                ->all()
+            : [];
+        $findings = $this->openFindings($keys);
+
+        $awaiting = function (AutoAuditResult $r) use ($keys, $findings): bool {
+            $finding = $findings[$keys[$r->id] ?? ''] ?? null;
+
+            return $finding !== null && $finding->awaitsAnswer($r);
+        };
 
         // Фильтр «Без ответа» работает вместе с остальными, но только там, где находки видны.
         $unanswered = $showFindings && $request->query('answer') === 'none';
@@ -102,17 +131,27 @@ class AutoAuditController extends Controller
         $results = $inPeriodAndRule
             ->filter(fn (AutoAuditResult $r) => $status === null || $r->outcome === $status)
             ->filter(fn (AutoAuditResult $r) => !$unanswered || $awaiting($r))
-            ->sort(fn (AutoAuditResult $a, AutoAuditResult $b) => $this->sortKey($a) <=> $this->sortKey($b))
             ->values();
+
+        // Ключ сортировки считаем один раз на строку, а не в каждом сравнении: в нём даты,
+        // и каждое чтение даты собирает новый объект. На 8 600 строках за все периоды
+        // сравнений сотни тысяч, и сортировка одна занимала больше 10 секунд.
+        $sortKeys = $results->map(fn (AutoAuditResult $r) => $this->sortKey($r, $allPeriods))->all();
+        $results  = $results->sortBy(fn (AutoAuditResult $r, int $i) => $sortKeys[$i])->values();
+
+        $page = $this->paginate($results, $request);
 
         $state     = $this->state();
         $checkedAt = AutoAuditResult::current()->latest('updated_at')->value('updated_at');
 
         return view('auto-audit.index', [
-            'results'       => $results,
-            'links'         => SourceDocumentLinks::for($results),
+            'results'       => $page,
+            'links'         => SourceDocumentLinks::for($page->items()),
+            // Строка, на которую пришли из карточки клиента: её подсвечиваем.
+            'highlight'     => ctype_digit((string) $request->query('row')) ? (int) $request->query('row') : null,
             'periods'       => $periods,
             'period'        => $period,
+            'allPeriods'    => self::ALL_PERIODS,
             'rule'          => $rule,
             'status'        => $status,
             // Счётчики без фильтра статуса: иначе при выборе одного статуса остальные обнулятся.
@@ -186,14 +225,15 @@ class AutoAuditController extends Controller
     }
 
     /**
-     * Открытые находки строк периода, по ключу строки. Переписка подгружается сразу: по ней
-     * считается состояние каждой строки.
+     * Открытые находки по ключам строк, по ключу строки. Переписка подгружается сразу: по
+     * ней считается состояние каждой строки.
      *
+     * @param array<int, string> $keys
      * @return array<string, AutoAuditFinding>
      */
-    private function openFindings(Collection $results): array
+    private function openFindings(array $keys): array
     {
-        $keys = $results->map(fn (AutoAuditResult $r) => $r->key())->unique()->values()->all();
+        $keys = array_values(array_unique($keys));
 
         if (!$keys) {
             return [];
@@ -227,12 +267,16 @@ class AutoAuditController extends Controller
 
     /**
      * Строки одного периода. Ключ «2026-07-01..2026-07-31»; у строки с неразобранным
-     * периодом обе даты пустые, и ключ тогда «..».
+     * периодом обе даты пустые, и ключ тогда «..». ALL_PERIODS: все действующие строки.
      */
     private function inPeriod(?string $period): Collection
     {
         if ($period === null) {
             return new Collection();
+        }
+
+        if ($period === self::ALL_PERIODS) {
+            return AutoAuditResult::current()->with('client:id,name')->get();
         }
 
         [$from, $to] = explode('..', $period, 2);
@@ -242,6 +286,36 @@ class AutoAuditController extends Controller
             ->when($from === '', fn ($q) => $q->whereNull('period_from'), fn ($q) => $q->whereDate('period_from', $from))
             ->when($to === '', fn ($q) => $q->whereNull('period_to'), fn ($q) => $q->whereDate('period_to', $to))
             ->get();
+    }
+
+    /**
+     * Страница таблицы. Номер вне диапазона (после «Принять» строка ушла из фильтра, и
+     * страниц стало меньше) сводим к ближайшей настоящей, а не показываем пустую.
+     * Если передан row и страницы нет, открываем страницу с этой строкой.
+     */
+    private function paginate(Collection $results, Request $request): LengthAwarePaginator
+    {
+        $lastPage = max(1, (int) ceil($results->count() / self::PER_PAGE));
+        $page     = $request->query('page');
+
+        if (is_string($page) && ctype_digit($page)) {
+            $page = min(max(1, (int) $page), $lastPage);
+        } else {
+            $row      = $request->query('row');
+            $position = is_string($row) && ctype_digit($row)
+                ? $results->search(fn (AutoAuditResult $r) => $r->id === (int) $row)
+                : false;
+            $page = $position === false ? 1 : intdiv($position, self::PER_PAGE) + 1;
+        }
+
+        return (new LengthAwarePaginator(
+            $results->forPage($page, self::PER_PAGE)->values(),
+            $results->count(),
+            self::PER_PAGE,
+            $page,
+            ['path' => route('auto-audit.index')],
+        // row нужен только при первом открытии: дальше страницу задаёт page.
+        ))->appends($request->except(['page', 'row']));
     }
 
     /** @return array<int, string> номер проверки => подсказка со счетами фирмы */
@@ -302,13 +376,24 @@ class AutoAuditController extends Controller
             && CarbonImmutable::parse($state['started_at'])->greaterThan(now()->subMinutes(self::STALE_MINUTES));
     }
 
-    /** По порядку номеров проверок, внутри по клиенту. */
-    private function sortKey(AutoAuditResult $result): array
+    /**
+     * По порядку номеров проверок, внутри по клиенту. За все периоды сначала период, свежие
+     * сверху: иначе июльская строка встанет между октябрьскими. Неразобранный период внизу.
+     */
+    private function sortKey(AutoAuditResult $result, bool $allPeriods = false): array
     {
+        $byPeriod = $allPeriods
+            ? [-($result->period_to?->timestamp ?? 0), -($result->period_from?->timestamp ?? 0)]
+            : [];
+
         return [
+            ...$byPeriod,
             (int) $result->rule,
             mb_strtolower($result->client?->name ?? ''),
             $result->outcome,
+            // Последним id: при равных строках порядок один и тот же, и строка не
+            // перескакивает между страницами от одного открытия к другому.
+            $result->id,
         ];
     }
 }

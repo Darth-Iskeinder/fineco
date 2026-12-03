@@ -1944,6 +1944,105 @@ class AutoAuditRunTest extends TestCase
             ->assertSee($july->name);
     }
 
+    /** «Все периоды»: строки всех периодов в одной таблице, свежий период сверху. */
+    public function test_all_periods_shows_every_period_newest_first(): void
+    {
+        $june = $this->client(['name' => 'ООО Июньский ' . uniqid()]);
+        $this->attachSheet($june, 'осв-июнь.xls', ['3210' => 1.00, '3410' => 1.00], month: 6);
+        $this->attachReport($june, 'отчёт-июнь.pdf', base: 1.00, tax: 1.00, month: 6);
+
+        $july = $this->client(['name' => 'ООО Июльский ' . uniqid()]);
+        $this->attachSheet($july, 'осв-июль.xls', ['3210' => 1.00, '3410' => 1.00]);
+        $this->attachReport($july, 'отчёт-июль.pdf', base: 1.00, tax: 1.00);
+
+        $this->runAudit();
+
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
+            ->assertOk()
+            ->assertSee('Все периоды')
+            ->assertSeeInOrder([$july->name, $june->name]);
+    }
+
+    /**
+     * Строки для проверки страниц таблицы: по клиенту на строку, все за июль, «Совпало».
+     *
+     * @return array<int, AutoAuditResult> номер => строка
+     */
+    private function paginationRows(int $count): array
+    {
+        $rows = [];
+
+        foreach (range(1, $count) as $n) {
+            $client = $this->client(['name' => sprintf('ООО Страница №%03d', $n)]);
+
+            $rows[$n] = AutoAuditResult::create([
+                'client_id' => $client->id, 'rule' => '1', 'outcome' => AutoAuditResult::MATCHED,
+                'period_from' => '2026-07-01', 'period_to' => '2026-07-31', 'sources' => [],
+            ]);
+        }
+
+        return $rows;
+    }
+
+    /** Таблица идёт по 100 строк, плитки при этом считают все строки фильтра. */
+    public function test_table_is_split_into_pages(): void
+    {
+        $this->paginationRows(205);
+
+        $this->asVendor()->get(route('auto-audit.index'))
+            ->assertOk()
+            ->assertSee('Строки 1–100 из 205')
+            ->assertSee('data-count="205"', false)
+            ->assertSee('ООО Страница №001')
+            ->assertSee('ООО Страница №100')
+            ->assertDontSee('ООО Страница №101');
+
+        $this->asVendor()->get(route('auto-audit.index', ['page' => 3]))
+            ->assertSee('Строки 201–205 из 205')
+            ->assertSee('ООО Страница №205')
+            ->assertDontSee('ООО Страница №200');
+
+        // Страницы, которой уже нет (после «Принять» строк стало меньше): последняя, не пустая.
+        $this->asVendor()->get(route('auto-audit.index', ['page' => 99]))
+            ->assertOk()
+            ->assertSee('Строки 201–205 из 205');
+
+        // Мусор вместо номера: первая страница.
+        $this->asVendor()->get(route('auto-audit.index', ['page' => 'x']))
+            ->assertSee('Строки 1–100 из 205');
+    }
+
+    /** Переход по страницам не сбрасывает фильтры. */
+    public function test_page_links_keep_filters(): void
+    {
+        $this->paginationRows(101);
+
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'status' => AutoAuditResult::MATCHED]))
+            ->assertSee('period=all&amp;status=matched&amp;page=2', false);
+    }
+
+    /** Строк на одну страницу: переключателя нет. */
+    public function test_short_table_has_no_pager(): void
+    {
+        $this->paginationRows(3);
+
+        $this->asVendor()->get(route('auto-audit.index'))
+            ->assertSee('ООО Страница №003')
+            ->assertDontSee('Страницы таблицы');
+    }
+
+    /** Ссылка из карточки клиента (row) открывает страницу, где лежит строка, и подсвечивает её. */
+    public function test_row_link_opens_its_page(): void
+    {
+        $rows = $this->paginationRows(150);
+
+        $this->asVendor()->get(route('auto-audit.index', ['row' => $rows[150]->id]))
+            ->assertSee('Строки 101–150 из 150')
+            ->assertSee('id="result-' . $rows[150]->id . '" style="scroll-margin-top: 6rem; background-color: #fefce8;"', false)
+            // В ссылках страниц row уже не нужен.
+            ->assertDontSee('row=' . $rows[150]->id . '&amp;', false);
+    }
+
     /** Не тот документ стоит в общем списке своего периода, со статусом в конце строки. */
     public function test_wrong_document_shows_in_the_list_of_its_period(): void
     {
@@ -2796,6 +2895,21 @@ class AutoAuditRunTest extends TestCase
         $this->assertContains(AutoAuditResult::MISSING_DOCUMENT, $results->pluck('outcome'));
         $this->assertContains(AutoAuditResult::WRONG_DOCUMENT, $results->pluck('outcome'));
         $this->assertSame(2, AutoAuditFinding::count());
+    }
+
+    /** После «Принять» страница встаёт на ту же строку, а при ошибке остаётся наверху, где ошибка. */
+    public function test_decision_keeps_the_place_on_the_page(): void
+    {
+        [, $mismatch] = $this->mismatchRow();
+
+        $this->asVendor()->get(route('auto-audit.index'))
+            ->assertSee('data-keep-place="result-' . $mismatch->id . '"', false)
+            ->assertSee('id="result-' . $mismatch->id . '"', false)
+            ->assertSee('saved.path !== here', false)
+            ->assertDontSee('saved = null; // ошибка', false);
+
+        $this->asVendor()->withSession(['error' => 'строка изменилась'])->get(route('auto-audit.index'))
+            ->assertSee('saved = null; // ошибка', false);
     }
 
     /** Вендор принимает: строка серая «Объяснено», и так остаётся, пока итог тот же. */

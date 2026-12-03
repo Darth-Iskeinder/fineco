@@ -541,7 +541,11 @@ class AutoAuditClientsPageTest extends TestCase
             ->assertSee('ОсОО Февраль')
             ->assertSee('«Полис УСМЗ»', false)
             ->assertSee(route('auto-audit.findings.accept', $finding))
-            ->assertSee(route('auto-audit.findings.reject', $finding));
+            ->assertSee(route('auto-audit.findings.reject', $finding))
+            // После решения страница встаёт на то же место (_keep-place).
+            ->assertSee('id="queue-' . $finding->id . '"', false)
+            ->assertSee('data-keep-place="queue-' . $finding->id . '"', false)
+            ->assertSee('window.autoAuditKeep', false);
     }
 
     public function test_no_decision_block_without_answers(): void
@@ -590,7 +594,10 @@ class AutoAuditClientsPageTest extends TestCase
         $this->asVendor()->get(route('auto-audit.clients.card', [$client->id, 'month' => '2026-09']))
             ->assertOk()
             ->assertSee(route('auto-audit.findings.accept', $finding))
-            ->assertSee('Не принято');
+            ->assertSee('Не принято')
+            // После решения карточка этого клиента за этот месяц открывается снова.
+            ->assertSee('data-keep-place="board-client-' . $client->id . '"', false)
+            ->assertSee('data-keep-card="' . $client->id . '|2026-09"', false);
     }
 
     // ── Вопросы других месяцев ────────────────────────────────────────────

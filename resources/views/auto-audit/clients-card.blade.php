@@ -157,7 +157,7 @@
                                          Кнопки здесь же (13.10.2026), ссылка ведёт на ту же строку «Все сверки». --}}
                                     <div>
                                         <span class="font-semibold text-violet-700">Ход руководителя</span>, ответ висит {{ $days($issue['days']) }}.
-                                        <a href="{{ route('auto-audit.index', array_filter(['period' => $result->periodKey(), 'rule' => $result->ruleNumbers()[0] ?? null, 'status' => $result->outcome])) }}"
+                                        <a href="{{ route('auto-audit.index', array_filter(['period' => $result->periodKey(), 'rule' => $result->ruleNumbers()[0] ?? null, 'status' => $result->outcome, 'row' => $result->id])) }}#result-{{ $result->id }}"
                                            class="text-indigo-600 hover:underline">Открыть на «Все сверки»</a>
                                     </div>
                                     @break
@@ -171,7 +171,7 @@
                                 <div><b class="font-semibold">{{ AutoAuditSources::shortName($answer->authorName()) }}</b>, {{ $answer->created_at->copy()->setTimezone(config('app.display_timezone'))->format('d.m') }}: «{{ $answer->body ?: AutoAuditFindingMessage::LABELS[$answer->kind] }}»</div>
                             @endif
                             @if ($issue['turn'] === Board::TURN_CHIEF && $canDecide && $finding)
-                                @include('auto-audit._decide', ['finding' => $finding, 'result' => $result])
+                                @include('auto-audit._decide', ['finding' => $finding, 'result' => $result, 'keep' => ['place' => 'board-client-' . $result->client_id, 'card' => $result->client_id . '|' . $key]])
                             @endif
                         </div>
                     </div>
