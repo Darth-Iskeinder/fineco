@@ -7,6 +7,7 @@ use App\Models\BuhTaskLog;
 use App\Models\Client;
 use App\Models\Employee;
 use App\Models\Estimate;
+use App\Models\EstimateItem;
 use App\Models\Module;
 use App\Models\Periodicity;
 use App\Models\Role;
@@ -396,6 +397,37 @@ class WorkPhotoPageTest extends TestCase
 
         $this->actingAs($head, 'employee')->get(route('work-photo.index', ['employee' => $outsider->id]))
             ->assertOk()->assertDontSee($outsider->full_name)->assertSee('Команда · 1 декабря');
+    }
+
+    /**
+     * Случай Азизы (Fineco, 03.12.2026): в команду не входят исполнители закрытых позиций,
+     * исполнители у неактивных клиентов и другие главбухи. Бухгалтер с живой позицией входит.
+     */
+    public function test_head_accountant_team_is_only_live_items_and_no_other_leaders(): void
+    {
+        $head    = $this->employee(Role::HEAD_ACCOUNTANT);
+        $mine    = Client::create(['name' => 'ООО Главбуха ' . uniqid(), 'inn' => 'HEAD' . substr(uniqid(), -8), 'responsible_employee_id' => $head->id]);
+        $gone    = Client::create(['name' => 'ООО Ушёл ' . uniqid(), 'inn' => 'GONE' . substr(uniqid(), -8), 'responsible_employee_id' => $head->id, 'is_active' => false]);
+
+        $live     = $this->employee(Role::ACCOUNTANT);
+        $closed   = $this->employee(Role::ACCOUNTANT);
+        $closing  = $this->employee(Role::ACCOUNTANT);
+        $inactive = $this->employee(Role::ACCOUNTANT);
+        $otherHead = $this->employee(Role::HEAD_ACCOUNTANT);
+        $manager  = $this->employee(Role::MANAGER);
+
+        $this->assign($mine, $live);
+        $this->assign($mine, $closed);
+        $this->assign($mine, $closing);
+        $this->assign($gone, $inactive);
+        $this->assign($mine, $otherHead);
+        $this->assign($mine, $manager);
+
+        // Закрыта вчера: задач больше нет. Закрыта до конца месяца: человек ещё работает.
+        EstimateItem::where('assignee_id', $closed->id)->update(['tasks_end_at' => '2026-11-30']);
+        EstimateItem::where('assignee_id', $closing->id)->update(['tasks_end_at' => '2026-12-31']);
+
+        $this->assertEqualsCanonicalizing([$head->id, $live->id, $closing->id], PeopleCircle::of($head, false));
     }
 
     public function test_accountant_has_no_team_screen(): void
