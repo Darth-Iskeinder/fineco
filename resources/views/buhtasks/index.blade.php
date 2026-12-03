@@ -3587,7 +3587,9 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
                 // Порядок по умолчанию — горящее наверх. Без этого группы «Просрочено» и
                 // «Сегодня» собирали бы только то, что случайно попало в первые 20 строк:
                 // с сервера задачи приходят по компаниям, и просрочка может лежать в конце.
-                // Свою сортировку (клик по заголовку) не трогаем — массивы уже отсортированы.
+                // Остальное по сроку, ближайшее выше, без срока в конце (03.12.2026): раньше
+                // оно шло по компаниям, и задача на завтра оказывалась под задачей на конец
+                // месяца. Свою сортировку (клик по заголовку) не трогаем — массивы уже отсортированы.
                 if (!this.sortBy) {
                     const rank = (t) => { const u = this.urgency(t); return u === 'overdue' ? 0 : u === 'today' ? 1 : 2; };
                     rows.sort((a, b) => {
@@ -3600,9 +3602,11 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
                         }
                         const diff = rank(ta) - rank(tb);
                         if (diff !== 0) return diff;
-                        // Внутри горящего — по сроку; остальное остаётся в исходном порядке.
-                        if (rank(ta) < 2 && ta.due_date !== tb.due_date) {
-                            return (ta.due_date || '') < (tb.due_date || '') ? -1 : 1;
+                        // Внутри группы по сроку, ближайший выше; без срока в конец.
+                        if (ta.due_date !== tb.due_date) {
+                            if (!ta.due_date) return 1;
+                            if (!tb.due_date) return -1;
+                            return ta.due_date < tb.due_date ? -1 : 1;
                         }
                         return ta._seq - tb._seq;
                     });
