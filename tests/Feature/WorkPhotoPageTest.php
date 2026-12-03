@@ -969,6 +969,34 @@ class WorkPhotoPageTest extends TestCase
         $this->assertSame(1, WorkGapLabel::count());
     }
 
+    /**
+     * Случай Динары (Fineco, 03.12.2026): работа в 00:12 не растягивает день до полуночи.
+     * Ночь и вечер после 18:00 не «не учтено» и не подписываются, сама работа видна и записана.
+     */
+    public function test_night_and_late_work_do_not_open_gaps_outside_work_hours(): void
+    {
+        $this->tenant->setWorkPhotoEnabled(true);
+        $a = $this->planned('ГИМНИЛИ');
+        // Бишкек = UTC+6: 00:12–00:26 ночью, 12:35–13:00 днём, 19:00–19:30 вечером
+        $this->segment($a, '2026-11-29 18:12:00', '2026-11-29 18:26:00', 'paused');
+        $this->segment($a, '2026-11-30 06:35:00', '2026-11-30 07:00:00', 'paused');
+        $this->segment($a, '2026-11-30 13:00:00', '2026-11-30 13:30:00', 'paused');
+
+        $day  = $this->photo('2026-11-30');
+        $gaps = array_values(array_filter($day['feed'], fn ($r) => $r['type'] === 'gap'));
+
+        $this->assertSame((14 + 25 + 30) * 60, $day['recorded']);
+        $this->assertSame([['09:00', '12:35'], ['13:00', '18:00']], array_map(fn ($g) => [$g['from'], $g['to']], $gaps));
+        $this->assertSame(8 * 3600 - 69 * 60, $day['unrecorded']);
+
+        // Дыру «ночь до утра» подписать нельзя: на «Другое» 12 часов прочей работы не выйдет
+        $this->actingAs($this->accountant, 'employee')
+            ->from(route('work-photo.index', ['date' => '2026-11-30']))
+            ->post(route('work-photo.label'), ['date' => '2026-11-30', 'start' => strtotime('2026-11-29 18:26:00 UTC'), 'end' => strtotime('2026-11-30 06:35:00 UTC'), 'label' => 'other'])
+            ->assertSessionHas('error');
+        $this->assertSame(0, WorkGapLabel::count());
+    }
+
     public function test_manager_sees_label_but_cannot_set_it_for_someone(): void
     {
         $this->tenant->setWorkPhotoEnabled(true);

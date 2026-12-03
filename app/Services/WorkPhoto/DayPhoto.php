@@ -277,26 +277,32 @@ class DayPhoto
     }
 
     /**
-     * Рамка дня для пробелов: [с, до] метками времени. В будний день это 9:00–18:00 (сегодня
-     * до текущей минуты), раздвинутая до первого старта и последней остановки, если работали
-     * раньше или позже. В выходной и без нормы только от первого старта до последней остановки.
+     * Рамка дня для пробелов: [с, до] метками времени. Это рабочее окно 9:00–18:00 (сегодня до
+     * текущей минуты), и работа раньше или позже его не раздвигает. В выходной и без нормы
+     * только та часть окна, что между первым стартом и последней остановкой.
      *
-     * @return array{0: int, 1: int}|null null, если таймера не было и нормы нет
+     * До 03.12.2026 рамка раздвигалась до работы. Динара (Fineco) поработала в 00:12, и день
+     * начался с полуночи: в ленте встала дыра «Не учтено 00:26–12:35», и её можно было
+     * подписать «Другое», получив 12 часов прочей работы. Работа вне окна по-прежнему видна и
+     * идёт в «Записано», а пустое время вне окна считается личным.
+     *
+     * @return array{0: int, 1: int}|null null, если пробелам негде быть
      */
     public function frame(CarbonImmutable $from, int $norm, ?int $first, ?int $last): ?array
     {
-        $lo = $first;
-        $hi = $last;
+        $lo = $from->getTimestamp() + WorkNorm::FROM_HOUR * 3600;
+        $hi = min($from->getTimestamp() + WorkNorm::TO_HOUR * 3600, $this->now->getTimestamp());
 
-        if ($norm > 0) {
-            $workFrom = $from->getTimestamp() + WorkNorm::FROM_HOUR * 3600;
-            $workTo   = min($from->getTimestamp() + WorkNorm::TO_HOUR * 3600, $this->now->getTimestamp());
+        if ($norm === 0) {
+            if ($first === null) {
+                return null;
+            }
 
-            $lo = min($lo ?? $workFrom, $workFrom);
-            $hi = max($hi ?? $workTo, $workTo);
+            $lo = max($lo, $first);
+            $hi = min($hi, $last);
         }
 
-        return $lo !== null && $hi > $lo ? [$lo, $hi] : null;
+        return $hi > $lo ? [$lo, $hi] : null;
     }
 
     /**

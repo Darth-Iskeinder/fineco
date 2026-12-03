@@ -227,7 +227,8 @@ class TeamPeriod
 
     /**
      * Сбросить итог дня фирмы. Версию в ключе менять, если поменяется смысл итога (v2: подписи
-     * пробелов; v3: подписи утром и вечером в рамке рабочего дня, без «не учтено»).
+     * пробелов; v3: подписи утром и вечером в рамке рабочего дня, без «не учтено»; v4: пробелы
+     * только в окне 9–18, работа ночью рамку не раздвигает).
      */
     public static function forget(CarbonImmutable $day): void
     {
@@ -237,7 +238,7 @@ class TeamPeriod
     /** Ключ итогов дня фирмы. */
     private static function cacheKey(CarbonImmutable $day): string
     {
-        return 'work-photo:day:v3:' . TenantContext::id() . ':' . $day->format('Y-m-d');
+        return 'work-photo:day:v4:' . TenantContext::id() . ':' . $day->format('Y-m-d');
     }
 
     /**

@@ -134,9 +134,12 @@ class DayFeed
         };
 
         foreach ($pieces as $p) {
-            if ($cursor !== null && $p['start'] - $cursor >= self::GAP_SECONDS) {
+            // Пробел только внутри рамки: после её конца (вечер после 18:00) время личное
+            $gapEnd = $this->frame !== null ? min($p['start'], $this->frame[1]) : $p['start'];
+
+            if ($cursor !== null && $gapEnd - $cursor >= self::GAP_SECONDS) {
                 $flush();
-                $rows[] = $this->gapRow($cursor, $p['start']);
+                $rows[] = $this->gapRow($cursor, $gapEnd);
             }
 
             $row = $p['row'];
