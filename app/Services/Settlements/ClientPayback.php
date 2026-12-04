@@ -138,7 +138,9 @@ class ClientPayback
                 'avg'          => $avg,
                 'ratedCount'   => count($rated),
                 'timedShare'   => $started > 0 ? (int) round($timed / $started * 100) : null,
-                'max'          => max([$avg ?? 0, ...array_column($rated, 'rate')]) * 1.08,
+                // Шкала полосок, шаблон делит на неё. Не меньше 1: счёт на 0 сом даёт ставку 0,
+                // и деление на ноль роняло всю страницу «Руководитель» (КЛВ, 04.12.2026).
+                'max'          => max(1, ...[$avg ?? 0, ...array_column($rated, 'rate')]) * 1.08,
                 'hourCost'     => $hourCost,
                 'cost'         => $hourCost !== null ? array_sum(array_column([...$rated, ...$unbilled], 'cost')) : null,
                 'result'       => $hourCost !== null ? array_sum(array_column([...$rated, ...$unbilled], 'result')) : null,

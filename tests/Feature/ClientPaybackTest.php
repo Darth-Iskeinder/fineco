@@ -167,6 +167,33 @@ class ClientPaybackTest extends TestCase
         $this->assertSame([5000], array_column($payback['rated'], 'rate'));
     }
 
+    /**
+     * 04.12.2026, КЛВ: счёт на 0 сом при часах в таймере давал ставку 0, наибольшая ставка
+     * тоже 0, и полоска в строке делила на ноль. Падала вся страница «Руководитель».
+     */
+    public function test_zero_invoice_does_not_break_dashboard(): void
+    {
+        $this->tenant->setSettlementsEnabled(true);
+        $this->tenant->save();
+
+        $client  = $this->client('Нулевой счёт');
+        $this->invoice($client, 0);
+        $manager = $this->manager();
+
+        BuhAdhocTask::create([
+            'employee_id' => $manager->id, 'client_id' => $client->id, 'name' => 'Работа',
+            'cost' => 0, 'year' => 2026, 'month' => 10, 'due_day' => 5,
+            'status' => 'completed', 'started_at' => '2026-10-02 10:00:00',
+            'completed_at' => '2026-10-03 10:00:00', 'paused_seconds' => 2 * 3600,
+        ]);
+
+        $payback = $this->actingAs($manager, 'employee')->get(route('dashboard.index'))
+            ->assertOk()
+            ->assertSee('Нулевой счёт')
+            ->viewData('payback');
+        $this->assertSame([0], array_column($payback['rated'], 'rate'));
+    }
+
     public function test_dashboard_shows_block_only_with_settlements(): void
     {
         $manager = $this->manager();
