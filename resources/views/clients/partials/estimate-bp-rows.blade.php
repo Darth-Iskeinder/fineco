@@ -2,8 +2,9 @@
 <template x-for="(bp, bpIdx) in {{ $list }}" :key="bp.row_key">
     <div>
         <!-- Строка БП -->
+        {{-- est-changed: строку тронули после последнего сохранения (полоска слева) --}}
         <div class="flex items-center gap-4 px-6 py-4"
-             :class="bp.enabled ? '' : 'opacity-50'">
+             :class="[bp.enabled ? '' : 'opacity-50', bpChanged(bp) ? 'est-changed' : '']">
             <!-- Toggle -->
             <button type="button" @click="bp.enabled = !bp.enabled"
                     class="toggle-btn flex-shrink-0 w-11 h-6 rounded-full relative"
@@ -54,11 +55,6 @@
                 <span class="text-xs text-slate-400 italic flex-shrink-0">выберите подпункты</span>
             </template>
 
-            {{-- Сумма строки (цена×кол-во). У БП с подпунктами показываем её, только когда
-                 выбран хотя бы один подпункт: пустой состав работы стоит ноль. --}}
-            <template x-if="bp.enabled && bp.cost > 0 && (bp.children.length === 0 || bp.children.some(c => c.enabled))">
-                <span class="text-sm font-semibold text-slate-700 flex-shrink-0 tabular-nums" x-text="fmt(bpTotal(bp))"></span>
-            </template>
         </div>
 
         <!-- Подпункты -->

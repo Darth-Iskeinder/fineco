@@ -7,6 +7,23 @@
 <style>
 [x-cloak]{display:none!important}
 .toggle-btn { transition: background-color .2s; }
+
+/* Изменённая после сохранения строка: синяя полоска слева. Обычный CSS, а не классы
+   Tailwind: новые классы без пересборки public/build молча не работают. */
+.est-changed { box-shadow: inset 4px 0 0 #6366F1; background: #F5F7FF; }
+
+/* Плавающая «Сохранить». Без изменений спокойная, но нажимается: если счётчик
+   изменений ошибётся, сохранить всё равно можно. */
+.est-save-bar { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 40; }
+.est-save-btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 240px; height: 52px; padding: 0 28px; border-radius: 9999px; font-size: 15px; font-weight: 600; border: 1px solid #E2E8F0; background: #fff; color: #64748B; box-shadow: 0 6px 20px rgba(15, 23, 42, .12); transition: background-color .2s, color .2s, box-shadow .2s, transform .15s; cursor: pointer; }
+.est-save-btn:hover { color: #334155; }
+.est-save-btn.is-dirty { background: #4F46E5; border-color: #4F46E5; color: #fff; animation: est-glow 1.8s ease-in-out infinite; }
+.est-save-btn.is-dirty:hover { background: #4338CA; transform: translateY(-1px); }
+.est-save-btn:disabled { cursor: wait; animation: none; }
+.est-save-count { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 7px; border-radius: 9999px; background: rgba(255, 255, 255, .22); font-size: 13px; }
+@keyframes est-glow { 0%, 100% { box-shadow: 0 6px 20px rgba(79, 70, 229, .35), 0 0 0 0 rgba(99, 102, 241, .45); } 50% { box-shadow: 0 6px 20px rgba(79, 70, 229, .35), 0 0 0 10px rgba(99, 102, 241, 0); } }
+@media (max-width: 640px) { .est-save-bar { left: 12px; right: 12px; bottom: 12px; transform: none; } .est-save-btn { width: 100%; min-width: 0; } }
+@media (prefers-reduced-motion: reduce) { .est-save-btn.is-dirty { animation: none; } }
 </style>
 
 <div x-data="estimatePage(
@@ -46,19 +63,19 @@
                 </p>
             </div>
 
-            <div class="flex items-center gap-3 flex-shrink-0">
+            {{-- 04.12.2026: карточка «Смета» справа убрана, «Сохранить» стало плавающей
+                 кнопкой внизу. Здесь остались итог, PDF и время сохранения. --}}
+            <div class="flex items-center gap-4 flex-shrink-0">
                 <div class="text-right">
                     <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider leading-none">Итого</p>
                     <p class="text-lg font-bold text-slate-900 leading-tight" x-text="fmt(grandTotal())"></p>
+                    <p x-show="updatedAt" class="text-[11px] text-slate-400 leading-tight" x-text="'сохранено ' + updatedAt"></p>
                 </div>
-                <button type="button" @click="save()" :disabled="saving"
-                        class="inline-flex items-center px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-60 transition-colors">
-                    <svg x-show="saving" class="w-4 h-4 mr-1.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                    <span x-text="saving ? 'Сохранение...' : 'Сохранить'"></span>
-                </button>
+                <a href="/clients/{{ $client->id }}/estimate/pdf" target="_blank"
+                   class="inline-flex items-center px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors">
+                    <svg class="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    PDF
+                </a>
             </div>
         </div>
     </div>
@@ -95,10 +112,10 @@
     </div>
     @endif
 
-    {{-- ШАГ 1. Каркас: две колонки ~70% / 30%. Правая — sticky. --}}
-    <div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start">
+    {{-- Одна колонка на всю ширину. Отступ снизу, чтобы плавающая кнопка не закрывала примечания. --}}
+    <div class="pb-28">
 
-        {{-- ШАГ 2. Левая колонка — список услуг с тумблерами --}}
+        {{-- Список услуг с тумблерами --}}
         <div class="space-y-4 min-w-0">
 
             <!-- Блок: Услуги по тарифу (всегда постоянные) -->
@@ -170,7 +187,7 @@
                 <div class="divide-y divide-slate-100">
                     <template x-for="(extra, eIdx) in extras" :key="eIdx">
                         <div>
-                            <div class="flex items-center gap-3 px-6 py-4">
+                            <div class="flex items-center gap-3 px-6 py-4" :class="extraChanged(extra) ? 'est-changed' : ''">
 
                                 <div class="flex-1 min-w-0">
                                     <div class="flex items-center gap-2 flex-wrap">
@@ -279,74 +296,6 @@
             </div>
         </div>
 
-        {{-- ШАГ 3 + 4. Правая колонка — карточка «Смета» (sticky), связанная с тумблерами слева --}}
-        {{-- top-40: шапка layout'а (64px) + липкая панель сметы, иначе заголовок карточки прячется --}}
-        <aside class="lg:sticky lg:top-40">
-            <div class="bg-white rounded-2xl shadow-sm border border-slate-200/50 overflow-hidden">
-
-                <!-- Заголовок -->
-                <div class="px-5 py-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
-                    <h2 class="text-base font-bold text-slate-900">Смета</h2>
-                    <span class="text-xs text-slate-400" x-show="summaryItems.length > 0"
-                          x-text="summaryItems.length + ' поз.'"></span>
-                </div>
-
-                <!-- Позиции -->
-                <div class="max-h-[55vh] overflow-y-auto">
-                    <template x-if="summaryItems.length === 0">
-                        <div class="px-5 py-12 text-center text-sm text-slate-400">
-                            <svg class="w-10 h-10 mx-auto mb-3 text-slate-200" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5l7 7-7 7"/></svg>
-                            Выберите услуги слева
-                        </div>
-                    </template>
-
-                    <div class="divide-y divide-slate-100">
-                        <template x-for="item in summaryItems" :key="item.key">
-                            <div class="flex items-center gap-2.5 px-5 py-3">
-                                <div class="flex-1 min-w-0">
-                                    <p class="text-sm font-medium text-slate-800 truncate" x-text="item.name" :title="item.name"></p>
-                                    <p class="text-xs text-slate-400 truncate" x-show="item.periodicity" x-text="item.periodicity"></p>
-                                </div>
-                                <span class="text-sm font-semibold text-slate-800 flex-shrink-0" x-text="fmt(item.total)"></span>
-                                <!-- Корзина: удаляет из сметы И гасит тумблер слева -->
-                                <button type="button" @click="item.remove()"
-                                        title="Удалить из сметы"
-                                        class="p-1 text-slate-300 hover:text-red-500 transition-colors rounded flex-shrink-0">
-                                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                                </button>
-                            </div>
-                        </template>
-                    </div>
-                </div>
-
-                <!-- Разделитель + ИТОГО -->
-                <div class="border-t border-slate-200 px-5 py-4 flex items-center justify-between bg-slate-50/60">
-                    <span class="text-sm font-semibold text-slate-600 uppercase tracking-wider">Итого</span>
-                    <span class="text-2xl font-bold text-slate-900" x-text="fmt(grandTotal())"></span>
-                </div>
-
-                <!-- Кнопки -->
-                <div class="px-5 pb-5 pt-1 space-y-2">
-                    <a href="/clients/{{ $client->id }}/estimate/pdf" target="_blank"
-                       class="w-full inline-flex items-center justify-center px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors">
-                        <svg class="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
-                        PDF
-                    </a>
-                    <button @click="save()" :disabled="saving"
-                            class="w-full inline-flex items-center justify-center px-4 py-2.5 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-60 transition-colors">
-                        <svg x-show="saving" class="w-4 h-4 mr-1.5 animate-spin" fill="none" viewBox="0 0 24 24">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                        </svg>
-                        <span x-text="saving ? 'Сохранение...' : 'Сохранить'"></span>
-                    </button>
-                </div>
-            </div>
-
-            <p x-show="updatedAt" class="text-xs text-slate-400 mt-3 text-center">
-                Последнее сохранение: <span x-text="updatedAt"></span>
-            </p>
-        </aside>
     </div>
 
     <!-- Модал: добавить доп. услугу -->
@@ -611,11 +560,22 @@
         </div>
     </div>
 
+    {{-- Плавающая кнопка «Сохранить» (04.12.2026). Горит, когда есть несохранённые
+         правки, число на ней = сколько строк изменено. Сохраняет то же, что и раньше. --}}
+    <div class="est-save-bar">
+        <button type="button" @click="save()" :disabled="saving"
+                class="est-save-btn" :class="changedCount > 0 || saving ? 'is-dirty' : ''">
+            <x-kubik-loader :size="18" x-show="saving" class="kubik-loader-white" />
+            <span x-text="saving ? 'Сохраняю…' : (changedCount > 0 ? 'Сохранить изменения' : 'Изменений нет')"></span>
+            <span class="est-save-count" x-show="changedCount > 0 && !saving" x-text="changedCount"></span>
+        </button>
+    </div>
+
     <!-- Toast -->
     <div x-show="toastShow"
          x-transition:enter="ease-out duration-300" x-transition:enter-start="opacity-0 translate-y-2" x-transition:enter-end="opacity-100 translate-y-0"
          x-transition:leave="ease-in duration-200" x-transition:leave-start="opacity-100 translate-y-0" x-transition:leave-end="opacity-0 translate-y-2"
-         class="fixed bottom-4 right-4 z-50" style="display:none">
+         class="fixed right-4 z-50" style="display:none; bottom: 92px">
         <div :class="toastType === 'success' ? 'bg-emerald-500' : 'bg-red-500'"
              class="px-4 py-3 rounded-lg text-white text-sm font-medium shadow-lg flex items-center gap-2">
             <svg x-show="toastType === 'success'" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
@@ -627,6 +587,17 @@
 
 <script>
 function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initialUpdatedAt, allServices, specialFlags, periodicities, canAssign, assigneeOptions) {
+    // Как было при последнем сохранении (04.12.2026). Лежит вне Alpine, чтобы не стать
+    // реактивным; пересчёт будит savedVersion. Сравниваем только то, что уходит на сервер
+    // при сохранении: расписание сохраняется своим окном сразу и в счёт не идёт.
+    const saved = { bps: {}, extras: new WeakMap(), extrasList: [], closed: {}, notes: '' };
+    const bpSig = (bp) => bp.enabled
+        ? JSON.stringify([Number(bp.quantity) || 1, Number(bp.assignee_id) || null, (bp.children || []).map(c => !!c.enabled)])
+        : 'off';
+    const extraSig = (ex) => JSON.stringify([ex.type, Number(ex.quantity) || 1, Number(ex.assignee_id) || null,
+        (ex.children || []).map(c => c.service_id).sort()]);
+    const raw = (o) => (window.Alpine && Alpine.raw) ? Alpine.raw(o) : o;
+
     return {
         clientId,
         tariffBPs,
@@ -663,6 +634,49 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
 
         init() {
             this.rememberEnabled();
+            // Ушёл, не сохранив: браузер переспросит. Раньше правки пропадали молча.
+            window.addEventListener('beforeunload', (e) => {
+                if (this.changedCount > 0 && !this.saving) { e.preventDefault(); e.returnValue = ''; }
+            });
+        },
+
+        savedVersion: 0,
+
+        /** Запомнить текущее состояние как сохранённое: при загрузке и после сохранения. */
+        rememberSaved() {
+            saved.bps = {};
+            this.tariffBPs.forEach(bp => { saved.bps[bp.row_key] = bpSig(bp); });
+            saved.extras = new WeakMap();
+            saved.extrasList = this.extras.map(ex => raw(ex));
+            this.extras.forEach(ex => saved.extras.set(raw(ex), extraSig(ex)));
+            saved.closed = {};
+            this.closed.forEach(c => { saved.closed[c.id] = c.tasks_end_at || ''; });
+            saved.notes = this.notes || '';
+            this.savedVersion++;
+        },
+
+        bpChanged(bp) {
+            this.savedVersion;
+            return saved.bps[bp.row_key] !== undefined && saved.bps[bp.row_key] !== bpSig(bp);
+        },
+
+        /** Новая доп. услуга тоже считается изменением: её ещё нет на сервере. */
+        extraChanged(ex) {
+            this.savedVersion;
+            const was = saved.extras.get(raw(ex));
+            return was === undefined || was !== extraSig(ex);
+        },
+
+        /** Сколько строк изменено. Кнопка горит от этого числа, но и при нуле нажимается. */
+        get changedCount() {
+            this.savedVersion;
+            let n = this.tariffBPs.filter(bp => this.bpChanged(bp)).length;
+            n += this.extras.filter(ex => this.extraChanged(ex)).length;
+            const current = new Set(this.extras.map(ex => raw(ex)));
+            n += saved.extrasList.filter(ex => !current.has(ex)).length;   // удалённые доп. услуги
+            n += this.closed.filter(c => saved.closed[c.id] !== undefined && saved.closed[c.id] !== (c.tasks_end_at || '')).length;
+            if ((this.notes || '') !== saved.notes) n++;
+            return n;
         },
 
         rememberEnabled() {
@@ -671,6 +685,7 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
             this.savedEnabled = snapshot;
             // Доп. услуги пришли с сервера — значит уже сохранены и новыми не считаются.
             this.extras.forEach(ex => { ex.is_new = false; });
+            this.rememberSaved();
         },
 
         /** Что добавили в этой сессии: включённые тумблеры и новые постоянные доп. услуги. */
@@ -828,35 +843,6 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
             const tariffSum = this.tariffBPs.reduce((s, bp) => s + this.bpTotal(bp), 0);
             const extraSum = this.extras.reduce((s, ex) => s + this.extraTotal(ex), 0);
             return tariffSum + extraSum;
-        },
-
-        // ШАГ 4. Живой список позиций для карточки «Смета» справа.
-        // Тянет все включённые тумблером БП и все доп. услуги; remove() гасит источник.
-        get summaryItems() {
-            const items = [];
-            this.tariffBPs.forEach(bp => {
-                if (!bp.enabled) return;
-                items.push({
-                    key: 'bp-' + bp.row_key,
-                    name: bp.branch_label ? (bp.name + ' — ' + bp.branch_label) : bp.name,
-                    periodicity: this.rowPeriodicity(bp),
-                    total: this.bpTotal(bp),
-                    remove: () => { bp.enabled = false; },   // гасит тумблер слева
-                });
-            });
-            this.extras.forEach((ex, i) => {
-                items.push({
-                    key: 'ex-' + i,
-                    name: ex.name,
-                    periodicity: this.rowPeriodicity(ex),
-                    total: this.extraTotal(ex),
-                    remove: () => {
-                        const idx = this.extras.indexOf(ex);
-                        if (idx !== -1) this.extras.splice(idx, 1);
-                    },
-                });
-            });
-            return items;
         },
 
         addExtra(svc) {
