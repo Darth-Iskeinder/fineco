@@ -713,7 +713,7 @@
             {{-- Сентинел бесконечной прокрутки: догружает по 20 при приближении --}}
             <div x-ref="loadMore" x-show="!auditOnly && visibleLimit < visibleCount"
                  class="flex items-center justify-center gap-2 py-4 text-xs text-slate-400">
-                <svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                <x-kubik-loader :size="16" />
                 <span x-text="'Показано ' + Math.min(visibleLimit, visibleCount) + ' из ' + visibleCount"></span>
             </div>
         </div>
@@ -840,7 +840,10 @@
                 <span x-show="completed.length > 0" class="text-slate-400 hidden sm:inline">· двойной клик — детали</span>
             </div>
             <template x-if="!completedLoaded">
-                <div class="px-6 py-10 text-center text-sm text-slate-400" x-text="completedLoading ? 'Загружаю выполненные…' : 'Не удалось загрузить. Откройте вкладку ещё раз.'"></div>
+                <div class="px-6 py-10 flex flex-col items-center gap-3 text-center text-sm text-slate-400">
+                    <x-kubik-loader :size="32" x-show="completedLoading" />
+                    <span x-text="completedLoading ? 'Загружаю выполненные…' : 'Не удалось загрузить. Откройте вкладку ещё раз.'"></span>
+                </div>
             </template>
             <template x-if="completedLoaded && completed.length === 0">
                 <div class="px-6 py-10 text-center text-sm text-slate-400">За последние {{ $completedDays }} дней нет выполненных задач.</div>
@@ -1454,7 +1457,7 @@
                 <button @click="createTask()"
                         :disabled="creating || batchTaskCount > maxBatchTasks"
                         class="flex-1 py-2.5 px-4 bg-indigo-600 text-white text-sm font-medium rounded-xl hover:bg-indigo-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2">
-                    <svg x-show="creating" class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
+                    <x-kubik-loader :size="16" x-show="creating" class="kubik-loader-white" />
                     <span x-text="creating ? 'Создание...' : createButtonLabel"></span>
                 </button>
             </div>
@@ -2136,7 +2139,7 @@
                             </template>
                         </div>
                         <div x-show="canEditDocs(tasks[taskModalIdx])" class="flex items-center gap-2 mt-2">
-                            <span x-show="tasks[taskModalIdx].doc_uploading" class="text-sm text-slate-500">Загрузка...</span>
+                            <span x-show="tasks[taskModalIdx].doc_uploading" class="inline-flex items-center gap-2 text-sm text-slate-500"><x-kubik-loader :size="16" />Загрузка...</span>
                             <label class="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-600 text-xs font-medium rounded-lg hover:bg-slate-200 cursor-pointer transition-colors"
                                    :class="tasks[taskModalIdx].doc_uploading ? 'opacity-50 pointer-events-none' : ''">
                                 <span x-text="(tasks[taskModalIdx].documents || []).length ? 'Прикрепить ещё' : 'Выбрать файлы'"></span>
@@ -2208,7 +2211,7 @@
                                                 <template x-if="(child.documents || []).length === 0 && !child.doc_uploading">
                                                     <span class="text-slate-400 italic">Документ не прикреплён</span>
                                                 </template>
-                                                <span x-show="child.doc_uploading" class="text-slate-500">Загрузка...</span>
+                                                <span x-show="child.doc_uploading" class="inline-flex items-center gap-1.5 text-slate-500"><x-kubik-loader :size="14" />Загрузка...</span>
                                                 <label class="ml-auto inline-flex items-center px-2 py-1 bg-slate-100 text-slate-600 rounded-lg hover:bg-slate-200 cursor-pointer transition-colors"
                                                        :class="child.doc_uploading ? 'opacity-50 pointer-events-none' : ''">
                                                     <span x-text="(child.documents || []).length ? 'Прикрепить ещё' : 'Выбрать файлы'"></span>

@@ -57,6 +57,33 @@
         .alert-animate {
             animation: slideIn 0.3s ease-out;
         }
+
+        /* Загрузка Kubik, компонент x-kubik-loader. Сдвиг 122.22% = шаг клетки (45% + 10%
+           зазора) в долях самой клетки, поэтому работает при любом --kl-size. */
+        .kubik-loader { position: relative; display: inline-block; flex: none; width: var(--kl-size, 40px); height: var(--kl-size, 40px); }
+        .kubik-loader > span { position: absolute; width: 45%; height: 45%; border-radius: 22%; background: #EDE5FF; }
+        .kubik-loader > span:nth-child(1) { left: 0; top: 0; }
+        .kubik-loader > span:nth-child(2) { right: 0; top: 0; }
+        .kubik-loader > span:nth-child(3) { left: 0; bottom: 0; }
+        .kubik-loader > span:nth-child(4) { right: 0; bottom: 0; }
+        .kubik-loader > .kubik-loader-dot { left: 0; top: 0; background: #7C3AED; animation: kubik-loader-move 1s cubic-bezier(.6, 0, .3, 1) infinite; }
+        @keyframes kubik-loader-move {
+            0%, 6%    { transform: translate(0, 0); }
+            25%, 31%  { transform: translate(122.22%, 0); }
+            50%, 56%  { transform: translate(122.22%, 122.22%); }
+            75%, 81%  { transform: translate(0, 122.22%); }
+            100%      { transform: translate(0, 0); }
+        }
+        /* На цветной кнопке: белый кубик по полупрозрачным клеткам */
+        .kubik-loader-white > span { background: rgba(255, 255, 255, .35); }
+        .kubik-loader-white > .kubik-loader-dot { background: #fff; }
+        @media (prefers-reduced-motion: reduce) { .kubik-loader > .kubik-loader-dot { animation-duration: 3s; } }
+
+        /* Экран загрузки между страницами. Клики не ловит: если навигация не случится
+           (скачивание файла), он не запрёт страницу, а сам уйдёт по таймеру. */
+        #kubik-page-loader { position: fixed; inset: 0; z-index: 9999; display: none; align-items: center; justify-content: center; background: rgba(248, 250, 252, .6); pointer-events: none; }
+        #kubik-page-loader.is-on { display: flex; animation: slideIn .15s ease-out; }
+        #kubik-page-loader > div { padding: 22px; border-radius: 18px; background: #fff; box-shadow: 0 10px 30px rgba(76, 29, 149, .15); }
     </style>
 </head>
 @php
@@ -898,6 +925,60 @@
                 },
             };
         }
+    </script>
+
+    {{-- Загрузка между страницами (04.12.2026). Бой медленный, и без знака человек не
+         понимает, нажалось ли. Кубик появляется, только если страница не открылась за
+         0,3 с, чтобы быстрые переходы не мигали. Ловим обычные ссылки и формы; то, что
+         страница делает сама через fetch или @submit.prevent, сюда не попадает
+         (defaultPrevented). Отключить на ссылке или форме: data-no-loader.
+         Посмотреть без медленного сервера: добавить к адресу ?loader-demo. --}}
+    <div id="kubik-page-loader" aria-hidden="true"><div><x-kubik-loader :size="44" /></div></div>
+    <script>
+    (function () {
+        const el = document.getElementById('kubik-page-loader');
+        let showTimer = null, hideTimer = null;
+
+        function show(delay) {
+            clearTimeout(showTimer); clearTimeout(hideTimer);
+            showTimer = setTimeout(() => el.classList.add('is-on'), delay);
+            // Навигации не случилось (файл скачался, сервер молчит): не висим вечно
+            hideTimer = setTimeout(hide, 20000);
+        }
+        function hide() {
+            clearTimeout(showTimer); clearTimeout(hideTimer);
+            el.classList.remove('is-on');
+        }
+        window.kubikPageLoader = { show: () => show(0), hide };
+
+        document.addEventListener('click', (e) => {
+            if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            const a = e.target.closest('a[href]');
+            if (!a || a.closest('[data-no-loader]') || a.hasAttribute('download')) return;
+            if ((a.getAttribute('href') || '').startsWith('#')) return;
+            if (a.target && a.target !== '_self') return;
+            const url = new URL(a.href, location.href);
+            if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return;
+            if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
+            if (/\/(download|export)\b/.test(url.pathname)) return;
+            show(300);
+        });
+
+        document.addEventListener('submit', (e) => {
+            const form = e.target;
+            if (e.defaultPrevented || form.closest('[data-no-loader]')) return;
+            if (form.target && form.target !== '_self') return;
+            show(300);
+        });
+
+        // Назад из кэша браузера: страница вернулась вместе с включённым кубиком
+        window.addEventListener('pageshow', (e) => { if (e.persisted) hide(); });
+
+        if (new URLSearchParams(location.search).has('loader-demo')) {
+            show(0);
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
+        }
+    })();
     </script>
 
     {{-- Общие Alpine-компоненты страниц: должны объявиться до старта Alpine ниже --}}
