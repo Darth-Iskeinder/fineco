@@ -154,7 +154,7 @@ final class MyResults
         // и в разрезе по сотрудникам на дашборде. Срока у них нет, значит в срок.
         $clients = $walk->clients->keyBy('id');
         foreach ($walk->logRows as $log) {
-            if (isset($matched[$log->id]) || !$this->isOrphan($log, $clients) || !isset($months[$log->year . '-' . $log->month])) {
+            if (isset($matched[$log->id]) || $walk->isDuplicate($log) || !$this->isOrphan($log, $clients) || !isset($months[$log->year . '-' . $log->month])) {
                 continue;
             }
 

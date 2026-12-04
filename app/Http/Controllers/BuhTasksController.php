@@ -7,6 +7,7 @@ use App\Models\AutoAuditFindingMessage;
 use App\Models\BuhAdhocTask;
 use App\Models\BuhTaskDocument;
 use App\Models\BuhTaskLog;
+use App\Services\Dashboard\SlotLog;
 use App\Models\Client;
 use App\Models\Employee;
 use App\Models\Estimate;
@@ -40,19 +41,9 @@ class BuhTasksController extends Controller
      */
     private const ASSIGNED_DONE_DAYS = 30;
 
-    /**
-     * Насколько «далеко» ушла задача — для выбора победителя среди логов одного слота.
-     * Дубли остались от переназначения БП: прежний исполнитель закрыл период, новому
-     * завёлся свой лог (до того, как отметка стала общей, см. logsForSlots()).
-     */
-    private const LOG_STATUS_RANK = [
-        'completed' => 5,
-        'review'    => 4,
-        'rework'    => 3,
-        'running'   => 2,
-        'paused'    => 2,
-        'pending'   => 1,
-    ];
+    // Победитель среди логов одного слота выбирается в SlotLog: дубли остались от
+    // переназначения БП (прежний исполнитель закрыл период, новому завёлся свой лог,
+    // до того, как отметка стала общей, см. logsForSlots()).
 
     /** Максимум документов на одну задачу */
     private const MAX_DOCUMENTS = 10;
@@ -2247,16 +2238,8 @@ class BuhTasksController extends Controller
      */
     private function pickLog(Collection $slot): ?BuhTaskLog
     {
-        return $slot->sort(function (BuhTaskLog $a, BuhTaskLog $b) {
-            $rank = (self::LOG_STATUS_RANK[$b->status] ?? 0) <=> (self::LOG_STATUS_RANK[$a->status] ?? 0);
-            if ($rank !== 0) {
-                return $rank;
-            }
-
-            $done = ($a->completed_at?->timestamp ?? PHP_INT_MAX) <=> ($b->completed_at?->timestamp ?? PHP_INT_MAX);
-
-            return $done !== 0 ? $done : $a->id <=> $b->id;
-        })->first();
+        // Правило общее с обходом задач страницы руководителя и «Микромира» (SlotLog)
+        return $slot->reduce(fn (?BuhTaskLog $best, BuhTaskLog $log) => $best === null || SlotLog::better($log, $best) ? $log : $best);
     }
 
     private function authorizeAdhoc(BuhAdhocTask $task): void

@@ -269,7 +269,8 @@ class DashboardController extends Controller
                 continue;
             }
 
-            if (!in_array($log->status, OnTimeRule::SUBMITTED, true) || !$log->estimate_item_id || isset($matchedLogIds[$log->id])) {
+            // Дубль слота (проиграл другой записи того же месяца) это не отдельная работа
+            if (!in_array($log->status, OnTimeRule::SUBMITTED, true) || !$log->estimate_item_id || isset($matchedLogIds[$log->id]) || $walk->isDuplicate($log)) {
                 continue;
             }
 

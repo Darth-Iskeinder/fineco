@@ -229,6 +229,61 @@ class MicroworldPageTest extends TestCase
         $this->assertSame(1, $admin['month']['on_time']);
     }
 
+    /**
+     * 04.12.2026, Fineco: июль закрыл главбух, а у бухгалтера осталась своя запись на
+     * паузе, созданная позже. Обход брал последнюю, и сделанная задача висела просрочкой.
+     */
+    public function test_closed_duplicate_wins_over_later_paused_one(): void
+    {
+        $item = $this->item($this->client(), $this->accountant);
+        $this->log($item, 7, 'completed', ['employee_id' => $this->admin->id, 'completed_at' => '2026-07-04 10:00']);
+        $this->log($item, 7, 'paused');
+
+        $r = $this->results(7);
+
+        $this->assertSame(0, $r['month']['overdue']);
+        $this->assertNotContains('2026-07-05', array_map(fn ($o) => $o['due']->toDateString(), $r['overdue']));
+
+        // Июль засчитан главбуху один раз: дубль не идёт вторым «сданным без слота»
+        $admin = (new MyResults(CarbonImmutable::now()->startOfDay()))->build($this->admin, CarbonImmutable::create(2026, 7, 1));
+        $this->assertSame(1, $admin['month']['on_time']);
+    }
+
+    public function test_two_closed_records_of_one_month_count_once(): void
+    {
+        $item = $this->item($this->client(), $this->accountant);
+        $this->log($item, 8, 'completed', ['completed_at' => '2026-08-03 10:00']);
+        $this->log($item, 8, 'completed', ['completed_at' => '2026-08-04 10:00']);
+
+        $this->assertSame(1, $this->results(8)['month']['total']);
+    }
+
+    /** БП вернули в работу с сентября: за август задачи нет, как и в БухЗадачнике. */
+    public function test_bp_returned_to_work_gives_no_tasks_before_return(): void
+    {
+        $service = Service::create([
+            'name' => 'Сверка ' . uniqid(), 'periodicity' => 'Ежемесячно',
+            'start_month' => [], 'start_day' => [23], 'is_active' => true, 'active_from' => '2026-09-01',
+        ]);
+        $this->item($this->client(), $this->accountant, $service);
+
+        $this->assertSame(0, $this->results(8)['month']['total']);
+        $this->assertSame(['2026-09-23', '2026-10-23'], array_map(fn ($o) => $o['due']->toDateString(), $this->results(11)['overdue']));
+    }
+
+    /** БП в архиве с конца августа: после него задач нет, просрочка не копится. */
+    public function test_archived_bp_gives_no_tasks_after_archive(): void
+    {
+        $service = Service::create([
+            'name' => 'Реестр ' . uniqid(), 'periodicity' => 'Ежемесячно',
+            'start_month' => [], 'start_day' => [5], 'is_active' => true, 'archived_at' => '2026-08-31',
+        ]);
+        $this->item($this->client(), $this->accountant, $service);
+
+        $this->assertSame(0, $this->results(9)['month']['total']);
+        $this->assertSame(['2026-07-05', '2026-08-05'], array_map(fn ($o) => $o['due']->toDateString(), $this->results(11)['overdue']));
+    }
+
     public function test_others_tasks_are_not_mine(): void
     {
         $this->item($this->client(), $this->admin);

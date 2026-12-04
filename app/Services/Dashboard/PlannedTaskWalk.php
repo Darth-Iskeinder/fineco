@@ -31,7 +31,18 @@ final class PlannedTaskWalk
         private readonly CarbonImmutable $from,
         private readonly CarbonImmutable $to,
         private readonly CarbonImmutable $today,
+        private readonly array $winners = [],
     ) {}
+
+    /**
+     * Запись проиграла другой записи того же слота (SlotLog). Это дубль, а не отдельная
+     * работа: в счёт «сданных без слота в плане» её брать нельзя, иначе задача
+     * засчитывается дважды.
+     */
+    public function isDuplicate(BuhTaskLog $log): bool
+    {
+        return !isset($this->winners[$log->getAttributes()['id'] ?? 0]);
+    }
 
     /**
      * @param CarbonImmutable $from          начало окна генерации сроков
@@ -74,7 +85,9 @@ final class PlannedTaskWalk
             : collect();
 
         // Ключ лога это «слот» (year-month-item[-дата для weekly]). После переназначения
-        // у слота могут быть логи разных исполнителей, берём последний. «Передана» не
+        // у слота могут быть логи разных исполнителей, главный выбирает SlotLog, как в
+        // БухЗадачнике (до 04.12.2026 брали последний, и выполненное прежним исполнителем
+        // считалось просрочкой нового). «Передана» не
         // участвует: задача засчитывается тому, кто делает её сейчас. Иначе запись
         // прежнего исполнителя, как самая свежая, выдавала бы задачу за «в работе».
         $logRows = BuhTaskLog::where(fn ($q) => $q->where('year', '>', $logYear)
@@ -91,21 +104,35 @@ final class PlannedTaskWalk
         // Второй, свободный индекс: у части помесячных логов срок всё-таки проставлен,
         // и точный ключ по ним не сходится, закрытая задача выглядела незакрытой.
         // Для недельных им пользоваться нельзя: там дата и есть различитель вхождений.
-        // Порядок по id сохраняется: при совпадении ключа побеждает поздний лог, как у keyBy.
+        // При совпадении ключа остаётся главный по SlotLog; сравнение идёт только на дублях.
         $logs        = [];
         $logsByMonth = [];
         foreach ($logRows as $l) {
             $a     = $l->getAttributes();
             $month = $a['year'] . '-' . $a['month'] . '-' . $a['estimate_item_id'];
             $due   = $a['due_date'] ?? null;
+            $key   = $month . ($due ? '-' . substr((string) $due, 0, 10) : '');
 
-            $logs[$month . ($due ? '-' . substr((string) $due, 0, 10) : '')] = $l;
-            $logsByMonth[$month] = $l;
+            if (!isset($logs[$key]) || SlotLog::better($l, $logs[$key])) {
+                $logs[$key] = $l;
+            }
+            if (!isset($logsByMonth[$month]) || SlotLog::better($l, $logsByMonth[$month])) {
+                $logsByMonth[$month] = $l;
+            }
         }
+        // Победители хоть одного из двух индексов; остальные записи это дубли слота
+        $winners = [];
+        foreach ($logs as $l) {
+            $winners[$l->getAttributes()['id']] = true;
+        }
+        foreach ($logsByMonth as $l) {
+            $winners[$l->getAttributes()['id']] = true;
+        }
+
         $logs        = collect($logs);
         $logsByMonth = collect($logsByMonth);
 
-        return new self($clients, $logRows, $services, $logs, $logsByMonth, $from, $to, $today);
+        return new self($clients, $logRows, $services, $logs, $logsByMonth, $from, $to, $today, $winners);
     }
 
     /**
@@ -155,7 +182,13 @@ final class PlannedTaskWalk
             // Экземпляры задачи: [год, месяц, срок|null]
             $occurrences = [];
             if (!empty($resolved['periodicity'])) {
-                foreach ($service->dueDatesForClient($override, $itemFrom, $itemTo) as $due) {
+                // Рабочий период самого БП, как в БухЗадачнике: архивный не даёт задач после
+                // месяца архивации, вернувшийся до месяца возврата. Без этого за простой БП
+                // копилась просрочка, которой на экране задач нет (04.12.2026).
+                [$bpFrom, $bpTo] = $service->workPeriod();
+                $bpStart = $bpFrom && $bpFrom->gt($itemFrom) ? $bpFrom : $itemFrom;
+                $bpEnd   = $bpTo && $bpTo->lt($itemTo) ? $bpTo : $itemTo;
+                foreach ($bpEnd->lt($bpStart) ? [] : $service->dueDatesForClient($override, $bpStart, $bpEnd) as $due) {
                     $occurrences[] = [$due->year, $due->month, $due];
                 }
             } elseif ($this->today->startOfMonth()->gte($itemFrom) && $this->today->startOfMonth()->lte($itemTo)) {
