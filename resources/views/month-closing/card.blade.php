@@ -123,6 +123,13 @@
             @php
                 $auditStatus = $audit['status'] ?? null;
                 $auditOk     = !$cell['auditBlocks'];
+                // Вопрос один: ведём прямо на его строку во «Все сверки», она там подсвечена.
+                // Несколько: на «По клиентам», где карточка месяца покажет их все списком.
+                $questions = array_values(array_filter($audit['issues'] ?? [], fn (array $i) => in_array($i['turn'], [AuditBoard::TURN_ACCOUNTANT, AuditBoard::TURN_CHIEF], true)));
+                $single    = count($questions) === 1 ? $questions[0]['result'] : null;
+                $auditUrl  = $single
+                    ? route('auto-audit.index', array_filter(['period' => $single->periodKey(), 'rule' => $single->ruleNumbers()[0] ?? null, 'status' => $single->outcome, 'row' => $single->id])) . '#result-' . $single->id
+                    : route('auto-audit.clients', ['month' => $key, 'q' => $client->name, 'all' => 1, 'client' => $client->id]);
             @endphp
             <section @class(['rounded-xl px-4 py-3', 'bg-slate-50' => $auditOk, 'bg-violet-50/60' => !$auditOk]) data-section="auto-audit">
                 <div class="flex gap-3">
@@ -137,7 +144,7 @@
                             @endif
                         </div>
                         @if ($auditLink && $auditStatus !== null && $auditStatus !== AuditBoard::NONE)
-                            <a href="{{ route('auto-audit.clients', ['month' => $key, 'q' => $client->name, 'all' => 1, 'client' => $client->id]) }}"
+                            <a href="{{ $auditUrl }}"
                                class="mt-1 inline-block text-[13px] text-indigo-600 hover:underline">Открыть в автоаудите</a>
                         @endif
                     </div>

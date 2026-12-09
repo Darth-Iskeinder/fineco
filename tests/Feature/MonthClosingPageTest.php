@@ -233,13 +233,16 @@ class MonthClosingPageTest extends TestCase
         $this->assertSame(MonthClosingBoard::CLOSED, $this->tableStatusOf($client, '2026-09'));
     }
 
-    /** «Открыть в автоаудите» ведёт на этого клиента и этот месяц, а не просто на поиск по названию. */
-    public function test_auto_audit_link_points_at_the_client(): void
+    /**
+     * «Открыть в автоаудите»: один вопрос в месяце ведёт прямо на его строку во «Все сверки»,
+     * несколько ведут на «По клиентам» к этому клиенту и месяцу, где они все в карточке.
+     */
+    public function test_auto_audit_link_points_at_the_question_or_the_client(): void
     {
         $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
         $client = $this->client();
         $this->task($client, $this->item($client, $osv), 10, 'completed');
-        AutoAuditResult::create([
+        $first = AutoAuditResult::create([
             'client_id' => $client->id, 'rule' => '1', 'period_from' => '2026-09-01', 'period_to' => '2026-09-30',
             'outcome' => AutoAuditResult::MISMATCH, 'left_value' => 1000, 'right_value' => 500, 'difference' => 500, 'sources' => [],
         ]);
@@ -248,8 +251,21 @@ class MonthClosingPageTest extends TestCase
         $html = $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
             ->assertOk()->assertSee('Открыть в автоаудите')->getContent();
 
+        $this->assertStringContainsString('row=' . $first->id, $html);
+        $this->assertStringContainsString('#result-' . $first->id, $html);
+        $this->assertStringNotContainsString('client=' . $client->id, $html);
+
+        AutoAuditResult::create([
+            'client_id' => $client->id, 'rule' => '4', 'period_from' => '2026-09-01', 'period_to' => '2026-09-30',
+            'outcome' => AutoAuditResult::MISMATCH, 'left_value' => 300, 'right_value' => 200, 'difference' => 100, 'sources' => [],
+        ]);
+
+        $html = $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()->assertSee('Открыть в автоаудите')->getContent();
+
         $this->assertStringContainsString('client=' . $client->id, $html);
         $this->assertStringContainsString('month=2026-09', $html);
+        $this->assertStringNotContainsString('row=', $html);
     }
 
     public function test_handed_log_does_not_count(): void
