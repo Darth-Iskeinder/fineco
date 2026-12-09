@@ -131,11 +131,15 @@
                     ? route('auto-audit.index', array_filter(['period' => $single->periodKey(), 'rule' => $single->ruleNumbers()[0] ?? null, 'status' => $single->outcome, 'row' => $single->id])) . '#result-' . $single->id
                     : route('auto-audit.clients', ['month' => $key, 'q' => $client->name, 'all' => 1, 'client' => $client->id]);
             @endphp
-            <section @class(['rounded-xl px-4 py-3', 'bg-slate-50' => $auditOk, 'bg-violet-50/60' => !$auditOk]) data-section="auto-audit">
+            @php
+                // Ход только у руководителя: фиолетовый, как клетка. Есть вопрос к бухгалтеру: жёлтый.
+                $auditChief = !$auditOk && $auditStatus === AuditBoard::CHIEF;
+            @endphp
+            <section @class(['rounded-xl px-4 py-3', 'bg-slate-50' => $auditOk, 'bg-violet-50/60' => $auditChief, 'bg-amber-50/60' => !$auditOk && !$auditChief]) data-section="auto-audit">
                 <div class="flex gap-3">
-                    <span @class(['mt-0.5 inline-grid h-5 w-5 flex-shrink-0 place-items-center rounded-full text-[11px] font-bold', 'bg-emerald-100 text-emerald-700' => $auditOk, 'bg-violet-100 text-violet-700' => !$auditOk])>{{ $auditOk ? '✓' : '!' }}</span>
+                    <span @class(['mt-0.5 inline-grid h-5 w-5 flex-shrink-0 place-items-center rounded-full text-[11px] font-bold', 'bg-emerald-100 text-emerald-700' => $auditOk, 'bg-violet-100 text-violet-700' => $auditChief, 'bg-amber-100 text-amber-700' => !$auditOk && !$auditChief])>{{ $auditOk ? '✓' : ($auditChief ? 'Р' : '!') }}</span>
                     <div class="min-w-0 flex-1">
-                        <div class="font-semibold text-slate-900">{{ $auditOk ? 'Вопросов автоаудита нет' : 'Есть вопросы автоаудита' }}</div>
+                        <div class="font-semibold text-slate-900">{{ $auditOk ? 'Вопросов автоаудита нет' : ($auditChief ? 'Автоаудит: решение за руководителем' : 'Есть вопросы автоаудита') }}</div>
                         <div class="text-[13px] text-slate-600">
                             @if ($auditStatus === null || $auditStatus === AuditBoard::NONE)
                                 Автоаудит этот месяц клиента не проверяет
@@ -149,6 +153,16 @@
                         @endif
                     </div>
                 </div>
+
+                {{-- Вопросы по одному: решать можно прямо здесь (09.12.2026). Сначала то, что ждёт руководителя. --}}
+                @if ($questions)
+                    @php usort($questions, fn ($a, $b) => ($a['turn'] === AuditBoard::TURN_CHIEF ? 0 : 1) <=> ($b['turn'] === AuditBoard::TURN_CHIEF ? 0 : 1)); @endphp
+                    <ul class="mt-3 space-y-2">
+                        @foreach ($questions as $issue)
+                            @include('month-closing._audit-question', ['issue' => $issue, 'keep' => ['place' => 'mc-client-' . $client->id, 'card' => $client->id . '|' . $key]])
+                        @endforeach
+                    </ul>
+                @endif
             </section>
         @endif
     @endif

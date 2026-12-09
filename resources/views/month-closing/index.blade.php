@@ -13,7 +13,7 @@
     $lower     = fn ($m) => mb_strtolower(Page::MONTHS[$m->month]);
     $count     = fn (int $n, array $forms) => \App\Services\AutoAudit\AutoAuditClientBoard::count($n, $forms);
 
-    $url = fn (array $change) => route('month-closing.index', array_filter(array_merge(['month' => $key, 'chief' => $chief], $change), fn ($v) => $v !== null));
+    $url = fn (array $change) => route('month-closing.index', array_filter(array_merge(['month' => $key, 'chief' => $chief, 'wait' => $wait ? 1 : null], $change), fn ($v) => $v !== null));
 
     $pctColor = fn (?int $pct) => match (true) {
         $pct === null => 'text-slate-300',
@@ -29,7 +29,11 @@
     };
 @endphp
 
-<div class="space-y-4" x-data="monthClosingPage()" @keydown.escape.window="close()">
+{{-- После «Принять» и «Не принято» в карточке страница возвращается на то же место
+     и открывает ту же карточку (как на «По клиентам»). --}}
+@include('auto-audit._keep-place')
+
+<div class="space-y-4" x-data="{ ...docViewerState(), ...monthClosingPage() }" @keydown.escape.window="docViewer.show ? closeDocViewer() : close()">
 
     <div class="flex flex-wrap items-start justify-between gap-3">
         <p class="max-w-3xl text-sm text-slate-500">
@@ -57,6 +61,12 @@
             <a href="{{ $url(['chief' => $active ? null : $value]) }}"
                @class(['rounded-full border px-4 py-1.5 text-sm font-medium transition-colors', 'border-slate-900 bg-slate-900 text-white' => $active, 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50' => !$active])>{{ $c['name'] }}</a>
         @endforeach
+        {{-- Клиенты, где ответ бухгалтера ждёт руководителя хоть в одном месяце таблицы. --}}
+        @if ($canDecide && ($waitCount || $wait))
+            <span class="mx-1 h-6 w-px bg-slate-200" aria-hidden="true"></span>
+            <a href="{{ $url(['wait' => $wait ? null : 1]) }}" data-wait-filter
+               @class(['rounded-full border px-4 py-1.5 text-sm font-semibold transition-colors', 'border-violet-600 bg-violet-600 text-white' => $wait, 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100' => !$wait])>Ждут моего решения · {{ $waitCount }}</a>
+        @endif
     </div>
 
     {{-- Плитки: доля клиентов, закрывших выбранный месяц. Клик по главбуху как чип. --}}
@@ -84,6 +94,9 @@
                     @if ($tile['open'])
                         · открыто {{ $tile['open'] }}
                     @endif
+                    @if ($tile['chief'])
+                        · <span class="text-violet-700">{{ $tile['chiefDone'] ? 'из закрытых ждут руководителя' : 'ждут руководителя' }} {{ $tile['chief'] }}</span>
+                    @endif
                 </div>
             </a>
         @endforeach
@@ -94,7 +107,7 @@
         <div class="bg-white rounded-2xl shadow-sm border border-slate-200/50 overflow-x-auto">
             <div class="flex flex-wrap items-center gap-x-5 gap-y-2 px-6 py-4">
                 <h2 class="text-[15px] font-semibold text-slate-800 mr-auto">Клиенты × месяцы</h2>
-                @foreach ([Board::CLOSED, Board::OVERDUE, Board::OPEN] as $s)
+                @foreach ([Board::CLOSED, Board::OVERDUE, Board::CHIEF, Board::OPEN] as $s)
                     <span class="inline-flex items-center gap-1.5 text-[13px] text-slate-600" title="{{ Board::STATUSES[$s]['hint'] }}">
                         <span class="w-3 h-3 rounded {{ Page::STYLES[$s]['dot'] }}"></span>{{ mb_strtolower(Board::STATUSES[$s]['label']) }}
                     </span>
@@ -117,7 +130,7 @@
                     <tbody>
                         @foreach ($rows as $row)
                             @php $client = $row['client']; @endphp
-                            <tr class="hover:bg-slate-50" data-client="{{ $client->id }}">
+                            <tr id="mc-client-{{ $client->id }}" class="hover:bg-slate-50" data-client="{{ $client->id }}">
                                 <td class="px-6 py-1.5 font-medium text-slate-900 max-w-[280px] truncate" title="{{ $client->name }}">{{ $client->name }}</td>
                                 @php
                                     // Главбух месяца, а если клиента с тех пор передали, то и нынешний.
@@ -148,7 +161,12 @@
                 </table>
             @endif
 
-            <p class="px-6 py-4 text-[13px] text-slate-500">Нажмите на клетку: справа появится, что мешает закрыть месяц.</p>
+            <p class="px-6 py-4 text-[13px] text-slate-500">
+                Нажмите на клетку: справа появится, что мешает закрыть месяц.
+                @if ($autoAudit)
+                    Фиолетовая клетка: задачи приняты, бухгалтер ответил, решение за руководителем. Главбуху такой месяц засчитан как закрытый.
+                @endif
+            </p>
         </div>
 
         {{-- Карточка клиента за месяц. Содержимое приходит с сервера по клику. --}}
@@ -159,6 +177,8 @@
             <div x-show="openKey && !loading && !error" style="display: none" class="flex min-h-0 flex-1 flex-col" x-html="html" @click="onCardClick($event)"></div>
         </aside>
     </div>
+
+    @include('partials.doc-viewer')
 </div>
 @endsection
 
@@ -173,6 +193,15 @@
             error: '',
             // Ответ на старый клик не должен затереть карточку, открытую позже.
             request: 0,
+
+            // Решение приняли в карточке: после возврата открываем её снова (_keep-place).
+            init() {
+                const card = window.autoAuditKeep?.card;
+
+                if (card) {
+                    this.open(Number(card.client), card.month);
+                }
+            },
 
             async open(clientId, month) {
                 const request = ++this.request;
@@ -220,13 +249,16 @@
 
             // Кнопки внутри карточки приходят готовым HTML: ловим клики по data-атрибутам.
             onCardClick(event) {
-                const target = event.target.closest('[data-card-month], [data-card-close]');
+                const target = event.target.closest('[data-card-month], [data-card-close], [data-doc]');
 
                 if (!target) {
                     return;
                 }
 
-                if (target.dataset.cardClose !== undefined) {
+                // Файл сверки: то же окно просмотра, что на «Все сверки» (docViewerState).
+                if (target.dataset.doc !== undefined) {
+                    this.openDocFromLink(event, JSON.parse(target.dataset.doc));
+                } else if (target.dataset.cardClose !== undefined) {
                     this.close();
                 } else {
                     this.open(this.openClient, target.dataset.cardMonth);

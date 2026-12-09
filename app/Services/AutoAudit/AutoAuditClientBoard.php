@@ -515,8 +515,12 @@ class AutoAuditClientBoard
      *
      * Клиентов не фильтрует: какие клиенты подключены к автоаудиту, решает вызывающий.
      *
+     * chiefWaits: в месяце есть ответ, который ждёт руководителя, даже если статус
+     * ACCOUNTANT (по другой сверке ход бухгалтера). По нему «Закрытие месяца» собирает
+     * фильтр «Ждут моего решения» (09.12.2026).
+     *
      * @param CarbonImmutable[] $months см. window()
-     * @return array<int, array<string, string>> клиент => 'Y-m' => ACCOUNTANT или CHIEF
+     * @return array<int, array<string, array{status: string, chiefWaits: bool}>> клиент => 'Y-m' => ...
      */
     public function questions(array $months): array
     {
@@ -546,12 +550,20 @@ class AutoAuditClientBoard
 
             $turn = $this->issue($result, $findings[$result->key()] ?? null)['turn'];
 
+            if (!in_array($turn, [self::TURN_ACCOUNTANT, self::TURN_CHIEF], true)) {
+                continue;
+            }
+
+            $cell = $questions[$result->client_id][$month] ?? ['status' => self::CHIEF, 'chiefWaits' => false];
+
             // Вопрос бухгалтеру важнее ответа, ждущего руководителя: как в monthCell().
             if ($turn === self::TURN_ACCOUNTANT) {
-                $questions[$result->client_id][$month] = self::ACCOUNTANT;
-            } elseif ($turn === self::TURN_CHIEF) {
-                $questions[$result->client_id][$month] ??= self::CHIEF;
+                $cell['status'] = self::ACCOUNTANT;
+            } else {
+                $cell['chiefWaits'] = true;
             }
+
+            $questions[$result->client_id][$month] = $cell;
         }
 
         return $questions;

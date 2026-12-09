@@ -2736,7 +2736,9 @@ class AutoAuditRunTest extends TestCase
 
         $this->asVendor()->get(route('auto-audit.index'))
             ->assertOk()
-            ->assertSee('x-data="autoAuditDocs()"', false)
+            // Окно общее с «Закрытием месяца» (09.12.2026): partials.doc-viewer.
+            ->assertSee('x-data="docViewerState()"', false)
+            ->assertSee('function docViewerState()', false)
             ->assertSee('openDocFromLink($event', false)
             ->assertSee('href="' . route('documents.task', $document) . '"', false)
             // Разбор таблиц для Excel подключён: без него окно не нарисует ведомость.

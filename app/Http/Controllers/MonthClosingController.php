@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Client;
 use App\Models\Tenant;
+use App\Services\AutoAudit\AutoAuditQuestions;
 use App\Services\AutoAudit\AutoAuditSources;
+use App\Services\AutoAudit\SourceDocumentLinks;
 use App\Services\MonthClosing\MonthClosingBoard;
 use App\Support\Impersonation;
 use App\Support\TenantContext;
@@ -25,6 +27,7 @@ class MonthClosingController extends Controller
     public const STYLES = [
         MonthClosingBoard::CLOSED  => ['cell' => 'bg-emerald-600 text-white',                           'dot' => 'bg-emerald-600', 'badge' => 'bg-emerald-50 text-emerald-700'],
         MonthClosingBoard::OVERDUE => ['cell' => 'bg-red-600 text-white',                               'dot' => 'bg-red-600',     'badge' => 'bg-red-50 text-red-700'],
+        MonthClosingBoard::CHIEF   => ['cell' => 'bg-violet-600 text-white',                            'dot' => 'bg-violet-600',  'badge' => 'bg-violet-50 text-violet-700'],
         MonthClosingBoard::OPEN    => ['cell' => 'border border-dashed border-slate-300 text-slate-400', 'dot' => 'border border-dashed border-slate-400', 'badge' => 'bg-slate-100 text-slate-600'],
         MonthClosingBoard::NONE    => ['cell' => 'text-slate-200',                                       'dot' => 'bg-slate-200',   'badge' => 'bg-slate-50 text-slate-400'],
     ];
@@ -64,13 +67,20 @@ class MonthClosingController extends Controller
         $firm   = $this->tally($rows, $key);
         $chiefs = $rows
             ->groupBy($keyOf)
-            ->map(fn ($group, $k) => ['key' => (string) $k, 'id' => ctype_digit((string) $k) ? (int) $k : null, 'name' => $label((string) $k)] + $this->tally($group, $key))
+            ->map(fn ($group, $k) => ['key' => (string) $k, 'id' => ctype_digit((string) $k) ? (int) $k : null, 'name' => $label((string) $k)] + $this->tally($group, $key, true))
             ->filter(fn (array $c) => $c['total'] > 0 || $c['key'] === $chief)
             ->sortBy(fn (array $c) => [$c['id'] === null ? 1 : 0, mb_strtolower($c['name'])])
             ->values();
 
+        // «Ждут моего решения»: клиенты, у которых хоть в одном месяце таблицы ответ бухгалтера
+        // ждёт руководителя. Замена списка с вкладки автоаудита (09.12.2026), решают в карточке.
+        $canDecide = $data['autoAudit'] && self::canDecide();
+        $waits     = fn (array $r) => collect($r['cells'])->contains(fn (array $c) => $c['chiefWaits']);
+        $wait      = $canDecide && $request->boolean('wait');
+
         $filtered = $rows
             ->filter(fn (array $r) => $chief === null || $keyOf($r) === $chief)
+            ->filter(fn (array $r) => !$wait || $waits($r))
             ->sortBy(fn (array $r) => [ctype_digit($keyOf($r)) ? 0 : 1, mb_strtolower($label($keyOf($r))), mb_strtolower($r['client']->name)])
             ->values();
 
@@ -89,6 +99,9 @@ class MonthClosingController extends Controller
             'label'     => $label,
             'autoAudit' => $data['autoAudit'],
             'firmName'  => Tenant::find(TenantContext::id())?->name,
+            'canDecide' => $canDecide,
+            'wait'      => $wait,
+            'waitCount' => $canDecide ? $rows->filter($waits)->count() : 0,
         ]);
     }
 
@@ -106,12 +119,16 @@ class MonthClosingController extends Controller
         abort_unless($row, 404);
 
         $employees = $data['employees'];
+        $cell      = $row['cells'][$focus->format('Y-m')];
 
         return view('month-closing.card', [
             'row'       => $row,
             'months'    => $months,
             'focus'     => $focus,
-            'cell'      => $row['cells'][$focus->format('Y-m')],
+            'cell'      => $cell,
+            // Файлы, которые читала проверка: открываются в окне просмотра прямо на странице.
+            'links'     => SourceDocumentLinks::for(array_column($cell['audit']['issues'] ?? [], 'result')),
+            'canDecide' => $data['autoAudit'] && self::canDecide(),
             'name'      => fn (?int $id) => $id ? ($employees[$id] ?? 'сотрудник удалён') : 'не назначен',
             'today'     => $today,
             'autoAudit' => $data['autoAudit'],
@@ -120,21 +137,39 @@ class MonthClosingController extends Controller
         ]);
     }
 
-    /** Сколько клиентов закрыли месяц из тех, у кого в нём есть задачи. */
-    private function tally($rows, string $key): array
+    /**
+     * Сколько клиентов закрыли месяц из тех, у кого в нём есть задачи.
+     *
+     * $chiefDone: плитка главбуха. Месяц, который ждёт только руководителя, ему засчитан:
+     * со своей стороны он всё сделал (09.12.2026). Фирме не засчитан, месяц не закрыт.
+     */
+    private function tally($rows, string $key, bool $chiefDone = false): array
     {
         $statuses = $rows->map(fn (array $r) => $r['cells'][$key]['status'])->reject(fn (string $s) => $s === MonthClosingBoard::NONE);
         $total    = $statuses->count();
-        $closed   = $statuses->filter(fn (string $s) => $s === MonthClosingBoard::CLOSED)->count();
+        $waiting  = $statuses->filter(fn (string $s) => $s === MonthClosingBoard::CHIEF)->count();
+        $closed   = $statuses->filter(fn (string $s) => $s === MonthClosingBoard::CLOSED)->count() + ($chiefDone ? $waiting : 0);
 
         return [
             'clients' => $rows->count(),
             'total'   => $total,
             'closed'  => $closed,
+            'chief'   => $waiting,
+            'chiefDone' => $chiefDone,
             'overdue' => $statuses->filter(fn (string $s) => $s === MonthClosingBoard::OVERDUE)->count(),
             'open'    => $statuses->filter(fn (string $s) => $s === MonthClosingBoard::OPEN)->count(),
             'pct'     => $total ? (int) round($closed * 100 / $total) : null,
         ];
+    }
+
+    /**
+     * Может ли смотрящий принимать и возвращать ответы бухгалтеров. Те же условия, что у
+     * кнопок на «Все сверки» (AutoAuditController::decidersOnly), иначе кнопка дала бы 404.
+     */
+    public static function canDecide(): bool
+    {
+        return AutoAuditQuestions::enabled()
+            && (Impersonation::isActive() || (bool) auth('employee')->user()?->canSeeAutoAudit());
     }
 
     /** Выбранный месяц из адреса, «2026-09». Кривой или слишком поздний даёт месяц по умолчанию. */

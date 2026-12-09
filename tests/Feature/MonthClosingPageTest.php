@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\Audit;
 use App\Models\AuditTaskReview;
+use App\Models\AutoAuditFinding;
+use App\Models\AutoAuditFindingMessage;
 use App\Models\AutoAuditResult;
 use App\Models\BuhTaskLog;
 use App\Models\Client;
@@ -231,6 +233,129 @@ class MonthClosingPageTest extends TestCase
         $client->update(['serves_payroll' => false]);
         $this->assertSame(MonthClosingBoard::CLOSED, $this->statusOf($client, '2026-09'));
         $this->assertSame(MonthClosingBoard::CLOSED, $this->tableStatusOf($client, '2026-09'));
+    }
+
+    /**
+     * Задачи приняты, бухгалтер ответил, ход руководителя: клетка «ждёт руководителя», и срок
+     * тут не важен. Открытая задача возвращает обычный красный: сначала доделывает бухгалтер.
+     */
+    public function test_month_waiting_only_for_the_chief_is_violet(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        $this->answered($this->auditRow($client));
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $cell = $this->cell($client, '2026-09');
+        $this->assertSame(MonthClosingBoard::CHIEF, $cell['status']);
+        $this->assertTrue($cell['chiefWaits']);
+        $this->assertSame(['ответы ждут решения руководителя'], $cell['reasons']);
+        $this->assertSame(MonthClosingBoard::CHIEF, $this->tableStatusOf($client, '2026-09'));
+
+        $this->task($client, $this->item($client, $this->bank), 10, 'running');
+
+        $this->assertSame(MonthClosingBoard::OVERDUE, $this->statusOf($client, '2026-09'));
+        $this->assertSame(MonthClosingBoard::OVERDUE, $this->tableStatusOf($client, '2026-09'));
+    }
+
+    /** Вопрос к бухгалтеру важнее: пока он висит, месяц красный, даже если другой ответ ждёт руководителя. */
+    public function test_question_to_the_accountant_keeps_the_month_red(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        $this->answered($this->auditRow($client, '1'));
+        $this->auditRow($client, '4');
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $this->assertSame(MonthClosingBoard::OVERDUE, $this->statusOf($client, '2026-09'));
+        $this->assertSame(MonthClosingBoard::OVERDUE, $this->tableStatusOf($client, '2026-09'));
+        // Но в фильтр «Ждут моего решения» клиент попадает: один ответ ждёт руководителя.
+        $this->assertTrue($this->cell($client, '2026-09')['chiefWaits']);
+    }
+
+    /** Главбуху месяц, ждущий руководителя, засчитан как закрытый. Фирме нет: месяц не закрыт. */
+    public function test_waiting_month_counts_as_closed_for_the_chief_not_for_the_firm(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        $this->answered($this->auditRow($client));
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $this->asVendor()->get(route('month-closing.index', ['month' => '2026-09']))
+            ->assertOk()
+            ->assertViewHas('firm', fn (array $firm) => $firm['pct'] === 0 && $firm['chief'] === 1)
+            ->assertViewHas('chiefs', fn ($chiefs) => $chiefs->first()['pct'] === 100 && $chiefs->first()['chief'] === 1)
+            ->assertSee('ждёт руководителя');
+    }
+
+    /** «Ждут моего решения» оставляет клиентов, где ответ ждёт руководителя хоть в одном месяце. */
+    public function test_wait_filter_keeps_clients_waiting_for_the_chief(): void
+    {
+        $osv     = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $waiting = $this->client();
+        $other   = $this->client();
+        $this->task($waiting, $this->item($waiting, $osv), 10, 'completed');
+        $this->task($other, $this->item($other, $osv), 10, 'completed');
+        $this->answered($this->auditRow($waiting));
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $ids = fn ($rows) => $rows->pluck('client.id')->sort()->values()->all();
+
+        $this->asVendor()->get(route('month-closing.index', ['month' => '2026-09']))
+            ->assertOk()
+            ->assertViewHas('waitCount', 1)
+            ->assertSee('Ждут моего решения · 1')
+            // Окно просмотра файлов то же, что на «Все сверки».
+            ->assertSee('function docViewerState()', false)
+            ->assertSee('function sheetPreview()', false)
+            ->assertViewHas('rows', fn ($rows) => $ids($rows) === collect([$waiting->id, $other->id])->sort()->values()->all());
+
+        $this->asVendor()->get(route('month-closing.index', ['month' => '2026-09', 'wait' => 1]))
+            ->assertOk()
+            ->assertViewHas('rows', fn ($rows) => $ids($rows) === [$waiting->id]);
+    }
+
+    /**
+     * Карточка показывает вопрос целиком: суммы, ответ бухгалтера, файл сверки для окна просмотра
+     * и кнопки решения. После решения страница вернётся к этой карточке.
+     */
+    public function test_card_lets_the_chief_decide_and_open_files(): void
+    {
+        $osv     = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client  = $this->client();
+        $log     = $this->task($client, $this->item($client, $osv), 10, 'completed');
+        $doc     = $log->documents()->create(['path' => "buh_task_documents/{$log->id}/osv.xlsx", 'name' => 'osv-sentyabr.xlsx']);
+        $result  = $this->auditRow($client, '1', [['side' => 'osv', 'label' => 'ОСВ', 'name' => 'osv-sentyabr.xlsx', 'document_id' => $doc->id, 'log_id' => $log->id]]);
+        $finding = $this->answered($result, 'Налог на счёте 3490');
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()
+            ->assertSee('Ждёт руководителя')
+            ->assertSee('Ждёт вашего решения')
+            ->assertSee('Налог на счёте 3490')
+            ->assertSee('osv-sentyabr.xlsx')
+            ->assertSee('data-doc=', false)
+            ->assertSee(route('auto-audit.findings.accept', $finding), false)
+            ->assertSee('data-keep-card="' . $client->id . '|2026-09"', false);
+    }
+
+    /** Ответа ещё нет: ход бухгалтера, кнопок решения в карточке нет. */
+    public function test_card_has_no_decision_while_the_accountant_has_not_answered(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        $this->auditRow($client);
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()
+            ->assertSee('Ждёт ответа бухгалтера')
+            ->assertDontSee('auto-audit/findings', false);
     }
 
     /**
@@ -568,6 +693,26 @@ class MonthClosingPageTest extends TestCase
     }
 
     // ── Помощники ─────────────────────────────────────────────────────────
+
+    /** Расхождение автоаудита за сентябрь. */
+    private function auditRow(Client $client, string $rule = '1', array $sources = []): AutoAuditResult
+    {
+        return AutoAuditResult::create([
+            'client_id' => $client->id, 'rule' => $rule, 'period_from' => '2026-09-01', 'period_to' => '2026-09-30',
+            'outcome' => AutoAuditResult::MISMATCH, 'left_value' => 1000, 'right_value' => 500, 'difference' => 500, 'sources' => $sources,
+        ]);
+    }
+
+    /** Бухгалтер объяснил расхождение: ход руководителя. */
+    private function answered(AutoAuditResult $result, string $body = 'Предоплата'): AutoAuditFinding
+    {
+        $finding = AutoAuditFinding::create(['client_id' => $result->client_id, 'key' => $result->key(), 'opened_at' => now()]);
+        $finding->messages()->create([
+            'result_id' => $result->id, 'employee_id' => $this->admin->id, 'kind' => AutoAuditFindingMessage::EXPLAINED, 'body' => $body,
+        ]);
+
+        return $finding;
+    }
 
     private function cell(Client $client, string $month): array
     {

@@ -30,6 +30,11 @@ use Illuminate\Support\Collection;
  *   - у автоаудита нет вопросов (ждёт бухгалтера или руководителя). Только у фирм, где
  *     страница автоаудита открыта руководителю, иначе он не увидит, о чём речь.
  *
+ * Ждёт руководителя (09.12.2026): задачи приняты, вопросов к бухгалтеру нет, остались только
+ * ответы, которые ждут решения руководителя. Месяц не закрыт, но с бухгалтерской стороны
+ * работа сделана: клетка фиолетовая, а в проценте главбуха такой месяц идёт как закрытый.
+ * Срок тут не важен, дело всё равно за руководителем.
+ *
  * Налоги и отчёты (11.11.2026): задачи БП с группой «Налоги и отчетность» показываются
  * отдельно, «сдано N из M». Сдано = задача принята, квитанцию не требуем, «на проверке» не
  * сдано. Правило закрытия от этого не меняется: эти задачи и так среди сметных, меняется
@@ -52,11 +57,13 @@ class MonthClosingBoard
     public const CLOSED  = 'closed';
     public const OVERDUE = 'overdue';
     public const OPEN    = 'open';
+    public const CHIEF   = 'chief';
     public const NONE    = 'none';
 
     public const STATUSES = [
         self::CLOSED  => ['letter' => '✓', 'label' => 'Закрыт',              'hint' => 'Все сметные задачи месяца приняты, вопросов автоаудита нет'],
         self::OVERDUE => ['letter' => '×', 'label' => 'Открыт, срок прошёл', 'hint' => 'Срок закрытия прошёл, а месяц не закрыт'],
+        self::CHIEF   => ['letter' => 'Р', 'label' => 'Ждёт руководителя',   'hint' => 'Задачи приняты, бухгалтер ответил, решение за руководителем'],
         self::OPEN    => ['letter' => '·', 'label' => 'Открыт, срок не прошёл', 'hint' => 'Месяц ещё закрывают, срок закрытия впереди'],
         self::NONE    => ['letter' => '',  'label' => 'Нет задач',           'hint' => 'За этот месяц у клиента нет задач по смете'],
     ];
@@ -490,7 +497,7 @@ class MonthClosingBoard
      * клиенту и месяцу. Клиенты те же, что видит вкладка «По клиентам»: полное обслуживание
      * и размеченные БП автоаудита в смете. Остальных вкладка не проверяет, их строки не в счёт.
      *
-     * @return array<int, array<string, array{status: string}>>
+     * @return array<int, array<string, array{status: string, chiefWaits: bool}>>
      */
     private function autoAuditQuestions(array $months, Collection $clients, Collection $services): array
     {
@@ -506,11 +513,25 @@ class MonthClosingBoard
 
         foreach ((new AutoAuditClientBoard($this->today))->questions($months) as $clientId => $byMonth) {
             if (isset($connected[$clientId])) {
-                $questions[$clientId] = array_map(fn (string $status) => ['status' => $status], $byMonth);
+                $questions[$clientId] = $byMonth;
             }
         }
 
         return $questions;
+    }
+
+    /**
+     * Есть ли в месяце ответ, который ждёт решения руководителя. Таблица получает это готовым
+     * (autoAuditQuestions), карточка считает по вопросам полной клетки автоаудита.
+     */
+    private static function chiefWaits(?array $audit): bool
+    {
+        if ($audit === null) {
+            return false;
+        }
+
+        return $audit['chiefWaits']
+            ?? collect($audit['issues'] ?? [])->contains(fn (array $i) => $i['turn'] === AutoAuditClientBoard::TURN_CHIEF);
     }
 
     /**
@@ -525,7 +546,7 @@ class MonthClosingBoard
         if (!$tasks) {
             return [
                 'status' => self::NONE, 'tasks' => [], 'open' => 0, 'late' => 0, 'deadline' => null,
-                'audit' => $audit, 'auditBlocks' => false, 'reasons' => [], 'taxes' => null,
+                'audit' => $audit, 'auditBlocks' => false, 'chiefWaits' => false, 'reasons' => [], 'taxes' => null,
             ];
         }
 
@@ -534,6 +555,9 @@ class MonthClosingBoard
         $late     = array_filter($open, fn (array $t) => $t['due'] && $t['due']->lt($this->today));
 
         $auditBlocks = $audit !== null && in_array($audit['status'], self::AUDIT_BLOCKING, true);
+        $chiefWaits  = self::chiefWaits($audit);
+        // Ход только у руководителя: задачи приняты, а автоаудит ждёт его, не бухгалтера.
+        $onlyChief   = !$open && $audit !== null && $audit['status'] === AutoAuditClientBoard::CHIEF;
 
         // Налоги и отчёты отдельной причиной: несданный отчёт важнее невыгруженной 1С.
         $taxTasks = $taxes ? array_filter($tasks, fn (array $t) => $t['tax']) : [];
@@ -543,11 +567,12 @@ class MonthClosingBoard
         $reasons = array_values(array_filter([
             $taxOpen ? 'не сданы налоги и отчёты' : null,
             $other ? AutoAuditClientBoard::count(count($other), ['задача не закрыта', 'задачи не закрыты', 'задач не закрыто']) : null,
-            $auditBlocks ? 'вопросы автоаудита' : null,
+            $auditBlocks ? ($audit['status'] === AutoAuditClientBoard::CHIEF ? 'ответы ждут решения руководителя' : 'вопросы автоаудита') : null,
         ]));
 
         $status = match (true) {
             !$reasons                     => self::CLOSED,
+            $onlyChief                    => self::CHIEF,
             $this->today->gt($deadline)   => self::OVERDUE,
             default                       => self::OPEN,
         };
@@ -560,6 +585,7 @@ class MonthClosingBoard
             'deadline'    => $deadline,
             'audit'       => $audit,
             'auditBlocks' => $auditBlocks,
+            'chiefWaits'  => $chiefWaits,
             'reasons'     => $reasons,
             'taxes'       => $taxes ? ['total' => count($taxTasks), 'done' => count($taxTasks) - count($taxOpen)] : null,
         ];
