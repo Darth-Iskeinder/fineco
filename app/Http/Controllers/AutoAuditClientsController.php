@@ -115,6 +115,10 @@ class AutoAuditClientsController extends Controller
             'openToManager' => $this->openToManager(),
             'queue'        => $board->chiefQueue(),
             'canDecide'    => AutoAuditQuestions::enabled(),
+            // Пришли по ссылке «Открыть в автоаудите» с «Закрытия месяца»: строку клиента
+            // подсвечиваем и открываем его карточку за месяц. Чужой id ничего не даст: строки
+            // такой нет, а карточка проверяет фирму сама.
+            'pinned'       => (int) $request->query('client') ?: null,
         ]);
     }
 

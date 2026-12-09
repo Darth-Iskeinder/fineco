@@ -233,6 +233,25 @@ class MonthClosingPageTest extends TestCase
         $this->assertSame(MonthClosingBoard::CLOSED, $this->tableStatusOf($client, '2026-09'));
     }
 
+    /** «Открыть в автоаудите» ведёт на этого клиента и этот месяц, а не просто на поиск по названию. */
+    public function test_auto_audit_link_points_at_the_client(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        AutoAuditResult::create([
+            'client_id' => $client->id, 'rule' => '1', 'period_from' => '2026-09-01', 'period_to' => '2026-09-30',
+            'outcome' => AutoAuditResult::MISMATCH, 'left_value' => 1000, 'right_value' => 500, 'difference' => 500, 'sources' => [],
+        ]);
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $html = $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()->assertSee('Открыть в автоаудите')->getContent();
+
+        $this->assertStringContainsString('client=' . $client->id, $html);
+        $this->assertStringContainsString('month=2026-09', $html);
+    }
+
     public function test_handed_log_does_not_count(): void
     {
         $client = $this->client();

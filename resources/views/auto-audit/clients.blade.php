@@ -232,7 +232,9 @@
                 <tbody class="divide-y divide-slate-100">
                     @foreach ($rows as $row)
                         @php $cell = $row['cells'][$key]; $client = $row['client']; @endphp
+                        {{-- Клиент, к которому пришли с «Закрытия месяца», подсвечен тем же жёлтым, что строка на «Все сверки». --}}
                         <tr id="board-client-{{ $client->id }}" class="cursor-pointer hover:bg-slate-50" :class="openId === {{ $client->id }} && 'bg-indigo-50'"
+                            @if ($pinned === $client->id) data-pinned style="background-color: #fefce8; box-shadow: inset 3px 0 0 #facc15;" @endif
                             @click="open({{ $client->id }}, '{{ $key }}')">
                             <td class="px-4 py-2">
                                 <span class="inline-grid place-items-center w-[26px] h-[22px] rounded-md text-[11px] font-bold {{ Page::STYLES[$cell['status']]['cell'] }}"
@@ -307,11 +309,21 @@
             request: 0,
 
             // Решение приняли в карточке: после возврата открываем её снова (_keep-place).
+            // Пришли с «Закрытия месяца»: показываем строку клиента и открываем его месяц.
             init() {
                 const card = window.autoAuditKeep?.card;
 
                 if (card) {
                     this.open(Number(card.client), card.month);
+
+                    return;
+                }
+
+                const pinned = @json($pinned);
+
+                if (pinned) {
+                    document.getElementById('board-client-' + pinned)?.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    this.open(pinned, @json($key));
                 }
             },
 

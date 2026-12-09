@@ -199,6 +199,26 @@ class AutoAuditClientsPageTest extends TestCase
             ->assertOk()->assertSee('Данные на 08.10.2026 05:00');
     }
 
+    /** Ссылка с «Закрытия месяца» несёт клиента: его строка подсвечена, карточка месяца открывается сама. */
+    public function test_client_from_month_closing_is_highlighted_and_opened(): void
+    {
+        $client = $this->client();
+        $other  = $this->client();
+        $this->doneTask($client, $this->item($client, $this->osv));
+        $this->doneTask($other, $this->item($other, $this->osv));
+
+        $html = $this->asVendor()->get(route('auto-audit.clients', ['all' => 1, 'month' => '2026-09', 'client' => $client->id]))
+            ->assertOk()->getContent();
+
+        $this->assertMatchesRegularExpression('/id="board-client-' . $client->id . '"[^>]*data-pinned/', $html);
+        $this->assertDoesNotMatchRegularExpression('/id="board-client-' . $other->id . '"[^>]*data-pinned/', $html);
+        $this->assertStringContainsString('const pinned = ' . $client->id . ';', $html);
+
+        $html = $this->asVendor()->get(route('auto-audit.clients', ['all' => 1, 'month' => '2026-09']))->assertOk()->getContent();
+        $this->assertStringNotContainsString('data-pinned', $html);
+        $this->assertStringContainsString('const pinned = null;', $html);
+    }
+
     public function test_unanswered_finding_waits_for_the_accountant(): void
     {
         $client = $this->client();

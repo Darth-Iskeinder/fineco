@@ -137,7 +137,7 @@
                             @endif
                         </div>
                         @if ($auditLink && $auditStatus !== null && $auditStatus !== AuditBoard::NONE)
-                            <a href="{{ route('auto-audit.clients', ['month' => $key, 'q' => $client->name, 'all' => 1]) }}"
+                            <a href="{{ route('auto-audit.clients', ['month' => $key, 'q' => $client->name, 'all' => 1, 'client' => $client->id]) }}"
                                class="mt-1 inline-block text-[13px] text-indigo-600 hover:underline">Открыть в автоаудите</a>
                         @endif
                     </div>
