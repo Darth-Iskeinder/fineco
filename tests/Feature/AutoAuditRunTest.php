@@ -223,6 +223,50 @@ class AutoAuditRunTest extends TestCase
         $this->assertSame('-6.00', $tax->difference);
     }
 
+    /**
+     * В одной ведомости квартала нет счёта, а ненулевые суммы сошлись: это «Совпало».
+     *
+     * Пустой месяц значит, что дохода в нём не было. До 10.12.2026 такие строки уходили в
+     * «Не удалось проверить: второе число тоже нулевое», хотя оба числа ненулевые
+     * (Шумская, Солнечная Планет).
+     */
+    public function test_quarter_with_one_empty_month_matches_with_a_note(): void
+    {
+        $client = $this->client();
+        $this->attachSheet($client, 'осв-апрель.xls', ['3210' => 100.00, '3410' => 4.00], month: 4);
+        $this->attachSheet($client, 'осв-май.xls', ['3410' => 8.00], month: 5);
+        $this->attachSheet($client, 'осв-июнь.xls', ['3210' => 300.00, '3410' => 12.00], month: 6);
+        $this->attachQuarterReport($client, 'отчёт-2кв.pdf', base: 400.00, tax: 24.00);
+
+        $base = $this->runAudit()->firstWhere('rule', '1');
+
+        $this->assertSame(AutoAuditResult::MATCHED, $base->outcome);
+        $this->assertSame(['400.00', '400.00'], [$base->left_value, $base->right_value]);
+        $this->assertStringContainsString('за май 2026', $base->reason);
+        $this->assertStringContainsString('считаем его нулевым', $base->reason);
+    }
+
+    /**
+     * Пустых месяцев два, а налог за третий сошёлся с отчётом с разницей в тыйын: тоже
+     * «Совпало», с пометками про оба месяца и про округление (Аура Вайб, Битуан).
+     */
+    public function test_quarter_with_two_empty_months_matches_with_notes(): void
+    {
+        $client = $this->client();
+        $this->attachSheet($client, 'осв-апрель.xls', ['3210' => 100.00, '3410' => 3133.48], month: 4);
+        $this->attachSheet($client, 'осв-май.xls', ['3210' => 100.00], month: 5);
+        $this->attachSheet($client, 'осв-июнь.xls', ['3210' => 100.00], month: 6);
+        $this->attachQuarterReport($client, 'отчёт-2кв.pdf', base: 300.00, tax: 3133.47);
+
+        $tax = $this->runAudit()->firstWhere('rule', '3');
+
+        $this->assertSame(AutoAuditResult::MATCHED, $tax->outcome);
+        $this->assertSame(['3133.48', '3133.47'], [$tax->left_value, $tax->right_value]);
+        $this->assertStringContainsString('за май 2026', $tax->reason);
+        $this->assertStringContainsString('за июнь 2026', $tax->reason);
+        $this->assertStringContainsString('Разница 0,01 на округлении', $tax->reason);
+    }
+
     /** Нет ведомости за месяц квартала: оборот не сложить, но видно, какого месяца не хватает. */
     public function test_quarter_without_one_monthly_sheet_says_which_month_is_missing(): void
     {
