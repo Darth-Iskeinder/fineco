@@ -1446,19 +1446,25 @@ class AutoAuditRunTest extends TestCase
     }
 
     /**
-     * В ведомости пусто, а в документе копейки: по допуску в сом это сошлось бы, но откуда
-     * 50 тыйынов при пустом счёте, непонятно. Вердикт не выносим.
+     * В ведомости пусто, а в документе копейки: оба числа известны, разница меньше сома,
+     * это «Совпало». До 10.12.2026 было «Не удалось проверить» с неверным текстом «второе
+     * число тоже нулевое» (Элакса Трейд, 0,02 в отчёте по ЕН). В строке прямо сказано, что
+     * в учёте пусто, а в документе мелочь, чтобы это не путали с двумя сошедшимися суммами.
      */
-    public function test_empty_sheet_against_copecks_is_not_verified(): void
+    public function test_empty_sheet_against_copecks_matches_with_a_plain_note(): void
     {
         $client = $this->client();
         $this->attachSheet($client, 'осв.xls', ['3210' => 100.00]);
-        $this->attachReport($client, 'отчёт.pdf', base: 100.00, tax: 0.50);
+        $this->attachReport($client, 'отчёт.pdf', base: 100.00, tax: 0.02);
 
         $tax = $this->runAudit()->firstWhere('rule', '3');
 
-        $this->assertSame(AutoAuditResult::UNVERIFIED, $tax->outcome);
-        $this->assertStringContainsString('нет оборота по счёту 3410', $tax->reason);
+        $this->assertSame(AutoAuditResult::MATCHED, $tax->outcome);
+        $this->assertSame(['0.00', '0.02', '-0.02'], [$tax->left_value, $tax->right_value, $tax->difference]);
+        $this->assertSame(
+            'Оборота нет в учёте: в ведомости за июль 2026 нет оборота по счёту 3410. В документе 0,02, это меньше сома, считаем совпадением',
+            $tax->reason,
+        );
     }
 
     /**
