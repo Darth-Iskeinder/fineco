@@ -790,6 +790,9 @@ class BuhTasksController extends Controller
         $curMonthIdx   = $year * 12 + $month; // для отсечения будущих месяцев в списке
         $backlogCutoff = CarbonImmutable::parse(self::BACKLOG_CUTOFF)->startOfDay(); // просрочку раньше июля 2026 не показываем
 
+        // Слоты логов по позиции сметы: ключ слота «год-месяц-позиция[-дата]».
+        $slotsByItem = $logs->keys()->groupBy(fn (string $key) => (int) explode('-', $key)[2]);
+
         $rows = [];
         foreach ($clients as $client) {
             $estimate = $client->estimates->first();
@@ -869,29 +872,13 @@ class BuhTasksController extends Controller
                     $itemCeiling = $closedAt->lt($itemCeiling) ? $closedAt : $itemCeiling;
                 }
 
-                $occurrences = [];
-                if ($hasSchedule) {
-                    // Окно клиента пересекаем с рабочим периодом самого БП: у архивного
-                    // он закрыт концом месяца архивации, у вернувшегося — открыт началом
-                    // месяца после возврата. У действующих БП обе границы пусты.
-                    [$bpFrom, $bpTo] = $service->workPeriod();
-                    $itemStart = $bpFrom && $bpFrom->gt($itemFloor) ? $bpFrom : $itemFloor;
-                    $itemEnd   = $bpTo && $bpTo->lt($itemCeiling) ? $bpTo : $itemCeiling;
+                $occurrences = $this->occurrences(
+                    $item, $service, $override, $hasSchedule, $kind, $itemFloor, $itemCeiling, $curStart,
+                    $slotsByItem->get($item->id, collect()), $logs, $isTeam ? $effectiveAssignee : $employee->id, $lookbackStart, $curMonthIdx,
+                );
 
-                    foreach ($itemEnd->lt($itemStart) ? [] : $service->dueDatesForClient($override, $itemStart, $itemEnd) as $due) {
-                        $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due];
-                    }
-                } elseif ($curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
-                    // Позиции без расписания — задача текущего месяца. В холостой месяц
-                    // (смета только что заведена) их тоже не показываем.
-                    $dueDay = $item->due_day ? min((int) $item->due_day, $curStart->daysInMonth) : null;
-                    $dueObj = $dueDay ? $curStart->day($dueDay) : null;
-                    $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj];
-                }
-
-                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj]) {
+                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj, $slot]) {
                     // Слот: для weekly различаем вхождения по дате; для остальных — помесячно (пусто).
-                    $slot    = $kind === 'weekly' ? $dueDateStr : null;
                     $slotKey = $slot ? '-' . $slot : '';
 
                     // Задача бухгалтера: в набор для главбуха попадает только то, что сейчас
@@ -1007,6 +994,67 @@ class BuhTasksController extends Controller
         }
 
         return $rows;
+    }
+
+    /**
+     * Экземпляры задачи позиции: [год, месяц, срок 'Y-m-d'|null, день срока|null, срок|null, слот|null].
+     * Слот: дата для weekly, иначе null (помесячный).
+     *
+     * Сначала по расписанию. Потом начатая работа, у которой срока в расписании больше нет:
+     * расписание поменяли, БП перевели на «По запросу», строку закрыли. Такая задача в работе,
+     * на паузе или на доработке остаётся в списке, пока её не закроют, иначе она пропадает
+     * с экрана, а «Закрытие месяца» продолжает её ждать (Сан Планет Органик, 14.12.2026).
+     */
+    private function occurrences(
+        EstimateItem $item, ?Service $service, $override, bool $hasSchedule, ?string $kind,
+        CarbonImmutable $itemFloor, CarbonImmutable $itemCeiling, CarbonImmutable $curStart,
+        Collection $itemSlots, Collection $logs, int $doerId, CarbonImmutable $lookbackStart, int $curMonthIdx,
+    ): array {
+        $occurrences = [];
+        if ($hasSchedule) {
+            // Окно клиента пересекаем с рабочим периодом самого БП: у архивного
+            // он закрыт концом месяца архивации, у вернувшегося — открыт началом
+            // месяца после возврата. У действующих БП обе границы пусты.
+            [$bpFrom, $bpTo] = $service->workPeriod();
+            $itemStart = $bpFrom && $bpFrom->gt($itemFloor) ? $bpFrom : $itemFloor;
+            $itemEnd   = $bpTo && $bpTo->lt($itemCeiling) ? $bpTo : $itemCeiling;
+
+            foreach ($itemEnd->lt($itemStart) ? [] : $service->dueDatesForClient($override, $itemStart, $itemEnd) as $due) {
+                $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due, $kind === 'weekly' ? $due->toDateString() : null];
+            }
+        } elseif ($curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
+            // Позиции без расписания — задача текущего месяца. В холостой месяц
+            // (смета только что заведена) их тоже не показываем.
+            $dueDay = $item->due_day ? min((int) $item->due_day, $curStart->daysInMonth) : null;
+            $dueObj = $dueDay ? $curStart->day($dueDay) : null;
+            $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj, null];
+        }
+
+        $taken = [];
+        foreach ($occurrences as [$wy, $wm, , , , $slot]) {
+            $taken[$wy . '-' . $wm . '-' . $item->id . ($slot ? '-' . $slot : '')] = true;
+        }
+
+        $fromIdx = $lookbackStart->year * 12 + $lookbackStart->month;
+        $toIdx   = min($curMonthIdx, $itemCeiling->year * 12 + $itemCeiling->month);
+
+        foreach ($itemSlots as $key) {
+            if (isset($taken[$key])) {
+                continue;
+            }
+
+            $log = $this->logForEmployee($logs->get($key), $doerId);
+            $idx = $log ? (int) $log->year * 12 + (int) $log->month : 0;
+
+            if (!$log || !in_array($log->status, ['running', 'paused', 'rework'], true) || $idx < $fromIdx || $idx > $toIdx) {
+                continue;
+            }
+
+            $due = $log->due_date ? CarbonImmutable::parse($log->due_date) : null;
+            $occurrences[] = [(int) $log->year, (int) $log->month, $due?->toDateString(), $due ? (int) $due->day : null, $due, $due?->toDateString()];
+        }
+
+        return $occurrences;
     }
 
     // =============================================
