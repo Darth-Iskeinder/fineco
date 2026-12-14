@@ -19,7 +19,8 @@ use Illuminate\View\View;
  *
  * Первый шаг (10.11.2026): только чтение, из того, что уже есть. Видят вендор, зашедший в
  * фирму, и руководитель, если фирме открыли страницу (month-closing:access --on).
- * Остальным 404. Карточка клиента приходит отдельным запросом по клику.
+ * С 14.12.2026 главбух (--chiefs-on): только клиенты, где он главбух выбранного месяца,
+ * и своя плитка; без плитки фирмы, чипов и решений. Остальным 404. Карточка клиента приходит отдельным запросом по клику.
  */
 class MonthClosingController extends Controller
 {
@@ -48,7 +49,9 @@ class MonthClosingController extends Controller
         $name      = fn (?int $id) => $id ? ($employees[$id] ?? 'сотрудник удалён') : 'без главбуха';
         $rows      = collect($data['rows']);
 
-        $chief = (string) $request->query('chief') ?: null;
+        // Главбух видит только себя: его отбор стоит всегда, адрес его не меняет.
+        $own   = self::ownChief();
+        $chief = $own !== null ? (string) $own : ((string) $request->query('chief') ?: null);
         $chief = in_array($chief, ['none', 'unknown'], true) || ctype_digit((string) $chief) ? $chief : null;
 
         // Главбух строки за выбранный месяц: кто вёл клиента в срок закрытия, а не нынешний
@@ -64,11 +67,11 @@ class MonthClosingController extends Controller
         // Главбух без клиентов с задачами в выбранном месяце не показывается: «0 из 0» только
         // мешает. Так уходят уволенные, на которых остались остановленные клиенты (Жусупова,
         // 10.11.2026). Выбранный чип остаётся, иначе его не снять.
-        $firm   = $this->tally($rows, $key);
+        $firm   = $own === null ? $this->tally($rows, $key) : null;
         $chiefs = $rows
             ->groupBy($keyOf)
             ->map(fn ($group, $k) => ['key' => (string) $k, 'id' => ctype_digit((string) $k) ? (int) $k : null, 'name' => $label((string) $k)] + $this->tally($group, $key, true))
-            ->filter(fn (array $c) => $c['total'] > 0 || $c['key'] === $chief)
+            ->filter(fn (array $c) => $own === null ? ($c['total'] > 0 || $c['key'] === $chief) : $c['key'] === $chief)
             ->sortBy(fn (array $c) => [$c['id'] === null ? 1 : 0, mb_strtolower($c['name'])])
             ->values();
 
@@ -102,6 +105,7 @@ class MonthClosingController extends Controller
             'canDecide' => $canDecide,
             'wait'      => $wait,
             'waitCount' => $canDecide ? $rows->filter($waits)->count() : 0,
+            'own'       => $own,
         ]);
     }
 
@@ -117,6 +121,10 @@ class MonthClosingController extends Controller
         $row    = $data['rows'][0] ?? null;
 
         abort_unless($row, 404);
+
+        // Главбуху только его клиент: он главбух хоть одного месяца в окне карточки.
+        $own = self::ownChief();
+        abort_unless($own === null || collect($row['cells'])->contains(fn (array $c) => $c['chief'] === $own), 404);
 
         $employees = $data['employees'];
         $cell      = $row['cells'][$focus->format('Y-m')];
@@ -193,7 +201,10 @@ class MonthClosingController extends Controller
         abort_unless(self::visible(), 404);
     }
 
-    /** Видна ли страница: вендору всегда, руководителю по флагу фирмы. */
+    /**
+     * Видна ли страница: вендору всегда, руководителю по флагу фирмы, главбуху по второму
+     * флагу, который действует только вместе с первым.
+     */
     public static function visible(): bool
     {
         if (Impersonation::isActive()) {
@@ -201,8 +212,26 @@ class MonthClosingController extends Controller
         }
 
         $employee = auth('employee')->user();
+        $tenant   = Tenant::find(TenantContext::id());
 
-        return (bool) $employee?->isManager()
-            && (bool) Tenant::find(TenantContext::id())?->monthClosingEnabled();
+        return ((bool) $employee?->isManager() && (bool) $tenant?->monthClosingEnabled())
+            || self::ownChief() !== null;
+    }
+
+    /**
+     * id главбуха, который смотрит страницу как главбух: видит только своих клиентов.
+     * null для вендора и руководителя (видят всех) и для тех, кому страница не открыта.
+     */
+    public static function ownChief(): ?int
+    {
+        if (Impersonation::isActive()) {
+            return null;
+        }
+
+        $employee = auth('employee')->user();
+
+        return $employee?->isHeadAccountant() && Tenant::find(TenantContext::id())?->monthClosingChiefsEnabled()
+            ? (int) $employee->id
+            : null;
     }
 }

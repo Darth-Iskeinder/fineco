@@ -52,7 +52,8 @@
         </div>
     </div>
 
-    {{-- Чипы по главбухам: оставляют в таблице только его клиентов. --}}
+    {{-- Чипы по главбухам: оставляют в таблице только его клиентов. Главбуху не нужны: он видит только себя. --}}
+    @if ($own === null)
     <div class="flex flex-wrap gap-2" data-chips>
         <a href="{{ $url(['chief' => null]) }}"
            @class(['rounded-full border px-4 py-1.5 text-sm font-medium transition-colors', 'border-slate-900 bg-slate-900 text-white' => $chief === null, 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50' => $chief !== null])>Все</a>
@@ -68,16 +69,17 @@
                @class(['rounded-full border px-4 py-1.5 text-sm font-semibold transition-colors', 'border-violet-600 bg-violet-600 text-white' => $wait, 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100' => !$wait])>Ждут моего решения · {{ $waitCount }}</a>
         @endif
     </div>
+    @endif
 
     {{-- Плитки: доля клиентов, закрывших выбранный месяц. Клик по главбуху как чип. --}}
     <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4" data-tiles>
-        @foreach ([['id' => null, 'name' => $firmName ? 'Вся ' . $firmName : 'Вся фирма', 'all' => true] + $firm, ...$chiefs->map(fn ($c) => $c + ['all' => false])] as $tile)
+        @foreach ([...($firm ? [['id' => null, 'name' => $firmName ? 'Вся ' . $firmName : 'Вся фирма', 'all' => true] + $firm] : []), ...$chiefs->map(fn ($c) => $c + ['all' => false])] as $tile)
             @php
                 $value  = $tile['all'] ? null : $tile['key'];
                 $active = $tile['all'] ? $chief === null : $chief === $value;
             @endphp
             <a href="{{ $url(['chief' => $tile['all'] || $active ? null : $value]) }}"
-               @class(['block rounded-2xl border bg-white p-5 shadow-sm transition-colors', 'border-indigo-300 ring-1 ring-indigo-200' => $active && !$tile['all'], 'border-slate-200/50 hover:border-slate-300' => !$active || $tile['all']])>
+               @class(['block rounded-2xl border bg-white p-5 shadow-sm transition-colors', 'border-indigo-300 ring-1 ring-indigo-200' => $active && !$tile['all'] && $own === null, 'border-slate-200/50 hover:border-slate-300' => !$active || $tile['all'] || $own !== null])>
                 <div class="text-sm text-slate-600 truncate">{{ $tile['name'] }}</div>
                 <div class="mt-2 flex items-baseline gap-2">
                     <span class="text-3xl font-bold tabular-nums {{ $pctColor($tile['pct']) }}">{{ $tile['pct'] === null ? '·' : $tile['pct'] . '%' }}</span>
@@ -115,7 +117,7 @@
             </div>
 
             @if ($rows->isEmpty())
-                <p class="px-6 py-10 text-center text-sm text-slate-500">Клиентов с задачами по смете за эти месяцы нет.</p>
+                <p class="px-6 py-10 text-center text-sm text-slate-500">{{ $own !== null ? 'За ' . mb_strtolower(Page::MONTHS[$focus->month]) . ' у вас нет клиентов с задачами по смете.' : 'Клиентов с задачами по смете за эти месяцы нет.' }}</p>
             @else
                 <table class="min-w-[640px] w-full text-sm">
                     <thead class="text-left text-[13px] text-slate-500">

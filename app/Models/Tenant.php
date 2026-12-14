@@ -52,6 +52,8 @@ class Tenant extends Model
     /** Ключ в settings: страница «Закрытие месяца» открыта руководителю фирмы. */
     public const SETTING_MONTH_CLOSING = 'month_closing';
     public const SETTING_MONTH_CLOSING_TAXES = 'month_closing_taxes';
+    /** Главбухи видят на «Закрытии месяца» своих клиентов (14.12.2026). Работает только вместе с month_closing. */
+    public const SETTING_MONTH_CLOSING_CHIEFS = 'month_closing_chiefs';
 
     /** Ключ в settings: сотрудникам фирмы открыт «Микромир». */
     public const SETTING_MICROWORLD = 'microworld';
@@ -254,6 +256,21 @@ class Tenant extends Model
     public function setMonthClosingTaxesEnabled(bool $enabled): void
     {
         $this->settings = array_merge($this->settings ?? [], [self::SETTING_MONTH_CLOSING_TAXES => $enabled]);
+        $this->save();
+    }
+
+    /**
+     * Видят ли главбухи «Закрытие месяца» со своими клиентами (month-closing:access
+     * --chiefs-on). Только если страница открыта и руководителю: без него флаг ничего не даёт.
+     */
+    public function monthClosingChiefsEnabled(): bool
+    {
+        return $this->monthClosingEnabled() && (bool) ($this->settings[self::SETTING_MONTH_CLOSING_CHIEFS] ?? false);
+    }
+
+    public function setMonthClosingChiefsEnabled(bool $enabled): void
+    {
+        $this->settings = array_merge($this->settings ?? [], [self::SETTING_MONTH_CLOSING_CHIEFS => $enabled]);
         $this->save();
     }
 

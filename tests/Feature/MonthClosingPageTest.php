@@ -13,6 +13,7 @@ use App\Models\ClientResponsibleChange;
 use App\Models\Employee;
 use App\Models\Estimate;
 use App\Models\EstimateItem;
+use App\Models\Module;
 use App\Models\Periodicity;
 use App\Models\Role;
 use App\Models\Service;
@@ -143,6 +144,105 @@ class MonthClosingPageTest extends TestCase
 
         $this->artisan('month-closing:access', ['--tenant' => $this->tenant->id, '--off' => true])->assertSuccessful();
         $this->assertFalse($this->tenant->fresh()->monthClosingEnabled());
+    }
+
+    /** Главбуху страница открывается своим флагом и только вместе с руководителем. */
+    public function test_head_accountant_needs_both_flags(): void
+    {
+        $chief = fn () => $this->employee(Role::HEAD_ACCOUNTANT, 'chief.' . $this->tenant->id)->fresh();
+        // Меню смотрим на БухЗадачнике: главбуху нужен его модуль.
+        $chief()->modules()->syncWithoutDetaching([Module::firstOrCreate(['name' => 'buhtasks'], ['display_name' => 'БухЗадачник'])->id]);
+
+        $this->tenant->setMonthClosingChiefsEnabled(true);
+        $this->actingAs($chief(), 'employee')->get(route('month-closing.index'))->assertNotFound();
+
+        $this->tenant->setMonthClosingEnabled(true);
+        $this->tenant->setMonthClosingChiefsEnabled(false);
+        $this->actingAs($chief(), 'employee')->get(route('month-closing.index'))->assertNotFound();
+        $this->actingAs($chief(), 'employee')->get(route('buhtasks.index'))->assertOk()->assertDontSee(route('month-closing.index'));
+
+        $this->tenant->setMonthClosingChiefsEnabled(true);
+        $this->actingAs($chief(), 'employee')->get(route('month-closing.index'))->assertOk();
+        $this->actingAs($chief(), 'employee')->get(route('buhtasks.index'))->assertOk()->assertSee(route('month-closing.index'));
+
+        // Бухгалтеру флаг главбухов ничего не даёт.
+        $this->actingAs($this->employee(Role::ACCOUNTANT), 'employee')->get(route('month-closing.index'))->assertNotFound();
+    }
+
+    /** Главбух видит только своих клиентов и свою плитку: без фирмы, чипов и решений. */
+    public function test_head_accountant_sees_only_own_clients(): void
+    {
+        $this->tenant->setMonthClosingEnabled(true);
+        $this->tenant->setMonthClosingChiefsEnabled(true);
+
+        $me    = $this->employee(Role::HEAD_ACCOUNTANT);
+        $other = $this->employee(Role::HEAD_ACCOUNTANT);
+
+        $mine = $this->client(['responsible_employee_id' => $me->id]);
+        $this->task($mine, $this->item($mine, $this->bank), 10, 'completed');
+        $theirs = $this->client(['responsible_employee_id' => $other->id]);
+        $this->item($theirs, $this->bank);
+
+        $check = fn ($response) => $response->assertOk()
+            ->assertSee($mine->name)
+            ->assertDontSee($theirs->name)
+            ->assertDontSee('data-chips', false)
+            ->assertDontSee('Ждут моего решения')
+            ->assertViewHas('firm', null)
+            ->assertViewHas('canDecide', false)
+            ->assertViewHas('chiefs', fn ($chiefs) => $chiefs->pluck('id')->all() === [$me->id] && $chiefs->first()['pct'] === 100);
+
+        $check($this->actingAs($me, 'employee')->get(route('month-closing.index', ['month' => '2026-09'])));
+        // Чужой главбух в адресе ничего не меняет.
+        $check($this->actingAs($me, 'employee')->get(route('month-closing.index', ['month' => '2026-09', 'chief' => $other->id])));
+
+        $this->actingAs($me, 'employee')->get(route('month-closing.card', ['client' => $mine->id, 'month' => '2026-09']))->assertOk();
+        $this->actingAs($me, 'employee')->get(route('month-closing.card', ['client' => $theirs->id, 'month' => '2026-09']))->assertNotFound();
+    }
+
+    /** Переданный клиент: прошлый месяц виден тому, кто его вёл, новый месяц новому главбуху. */
+    public function test_head_accountant_sees_months_they_led(): void
+    {
+        $this->tenant->setMonthClosingEnabled(true);
+        $this->tenant->setMonthClosingChiefsEnabled(true);
+
+        $before = $this->employee(Role::HEAD_ACCOUNTANT);
+        $after  = $this->employee(Role::HEAD_ACCOUNTANT);
+
+        Carbon::setTestNow('2026-09-01 12:00:00');
+        $client = $this->client(['responsible_employee_id' => $before->id]);
+        $this->item($client, $this->bank);
+
+        // Передали 20 октября: срок сентября прошёл, срок октября впереди.
+        Carbon::setTestNow('2026-10-20 12:00:00');
+        $client->update(['responsible_employee_id' => $after->id]);
+        Carbon::setTestNow('2026-11-10 12:00:00');
+
+        $this->assertSame($before->id, $this->cell($client, '2026-09')['chief']);
+        $this->assertSame($after->id, $this->cell($client, '2026-10')['chief']);
+
+        $this->actingAs($before, 'employee')->get(route('month-closing.index', ['month' => '2026-09']))->assertSee($client->name);
+        $this->actingAs($before, 'employee')->get(route('month-closing.index', ['month' => '2026-10']))->assertDontSee($client->name);
+        $this->actingAs($after, 'employee')->get(route('month-closing.index', ['month' => '2026-10']))->assertSee($client->name);
+    }
+
+    public function test_chiefs_flag_command(): void
+    {
+        $this->artisan('month-closing:access', ['--tenant' => $this->tenant->id, '--chiefs-on' => true])
+            ->expectsOutputToContain('главбухам закрыто')
+            ->expectsOutputToContain('только когда её откроют руководителю')
+            ->assertSuccessful();
+
+        $this->artisan('month-closing:access', ['--tenant' => $this->tenant->id, '--on' => true])
+            ->expectsOutputToContain('главбухам открыто')
+            ->assertSuccessful();
+        $this->assertTrue($this->tenant->fresh()->monthClosingChiefsEnabled());
+
+        $this->artisan('month-closing:access', ['--tenant' => $this->tenant->id, '--chiefs-on' => true, '--chiefs-off' => true])->assertFailed();
+
+        $this->artisan('month-closing:access', ['--tenant' => $this->tenant->id, '--chiefs-off' => true])->assertSuccessful();
+        $this->assertFalse($this->tenant->fresh()->monthClosingChiefsEnabled());
+        $this->assertTrue($this->tenant->fresh()->monthClosingEnabled());
     }
 
     // ── Статусы ───────────────────────────────────────────────────────────
