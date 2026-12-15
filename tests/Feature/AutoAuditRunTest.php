@@ -794,7 +794,10 @@ class AutoAuditRunTest extends TestCase
         $this->assertStringContainsString('несколько документов за период', $base->reason);
     }
 
-    /** Два документа одного филиала за период не складываем: какой из них настоящий, неясно. */
+    /**
+     * Два документа одного филиала с одинаковой суммой не складываем, даже если сумма сошлась
+     * с учётом: похоже на один отчёт дважды, какой из них настоящий, неясно.
+     */
     public function test_two_documents_from_one_branch_are_not_summed(): void
     {
         $client = $this->client();
@@ -809,6 +812,51 @@ class AutoAuditRunTest extends TestCase
         $this->assertSame(AutoAuditResult::UNVERIFIED, $base->outcome);
         $this->assertStringContainsString('отчёт.pdf', $base->reason);
         $this->assertStringContainsString('отчёт-исправленный.pdf', $base->reason);
+    }
+
+    /**
+     * Совентус, август 2026: в смете одна строка, а в задаче отчёты двух филиалов. Суммы
+     * разные, не нулевые, вместе равны учёту до копейки: «Совпало», и видно из чего.
+     */
+    public function test_files_of_one_branch_are_summed_when_the_sum_holds_exactly(): void
+    {
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 180.00, '3410' => 7.20]);
+
+        $item = $this->item($client, $this->taxService);
+        $this->attachReport($client, 'нарын.pdf', base: 120.00, tax: 4.80, item: $item);
+        $this->attachReport($client, 'первомайский.pdf', base: 60.00, tax: 2.40, item: $item);
+
+        $base = $this->runAudit()->firstWhere('rule', '1');
+
+        $this->assertSame(AutoAuditResult::MATCHED, $base->outcome);
+        $this->assertSame(0.0, (float) $base->difference);
+        $this->assertStringContainsString('У одного филиала несколько файлов, их сумма сошлась с ОСВ до копейки', $base->reason);
+        $this->assertStringContainsString('нарын.pdf 120,00', $base->reason);
+        $this->assertStringContainsString('первомайский.pdf 60,00', $base->reason);
+    }
+
+    /** Складываем строго: сумма мимо учёта, хоть на копейку, или один из файлов нулевой, значит «Не удалось проверить». */
+    public function test_files_of_one_branch_stay_unverified_unless_strictly_fine(): void
+    {
+        $cases = [
+            'мимо на копейку' => [[120.00, 4.80], [59.99, 2.40]],
+            'нулевой файл'    => [[180.00, 7.20], [0.00, 0.00]],
+        ];
+
+        foreach ($cases as $label => [[$base1, $tax1], [$base2, $tax2]]) {
+            $client = $this->client();
+            $this->attachSheet($client, "осв-{$client->id}.xls", ['3210' => 180.00, '3410' => 7.20]);
+
+            $item = $this->item($client, $this->taxService);
+            $this->attachReport($client, "первый-{$client->id}.pdf", base: $base1, tax: $tax1, item: $item);
+            $this->attachReport($client, "второй-{$client->id}.pdf", base: $base2, tax: $tax2, item: $item);
+
+            $row = $this->runAudit()->where('client_id', $client->id)->firstWhere('rule', '1');
+
+            $this->assertSame(AutoAuditResult::UNVERIFIED, $row->outcome, $label);
+            $this->assertStringContainsString('у одного филиала несколько документов за период', $row->reason, $label);
+        }
     }
 
     /**

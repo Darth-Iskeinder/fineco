@@ -968,12 +968,31 @@ class AutoAuditRunner
             }
         }
 
-        [$branchUnknown, $branchNotes] = $this->branchIssues($reportLogs, $period, $reports);
+        [$branchUnknown, $branchNotes, $crowded] = $this->branchIssues($reportLogs, $period, $reports);
         array_push($unknown, ...$branchUnknown);
         array_push($notes, ...$branchNotes);
 
         $left  = round($left, 2);
         $right = round((float) array_sum(array_column($reports, 'value')), 2);
+
+        // Несколько файлов у одного филиала: сумму берём, только если всё остальное в
+        // порядке, каждый файл прочитан и не нулевой, и сумма сошлась с учётом до копейки.
+        // Иначе «Не удалось проверить», как раньше. Совентус, август 2026: в смете одна
+        // строка формы 161, а в задаче отчёты двух филиалов, Нарын и Первомайский.
+        if ($crowded) {
+            $crowdedOk = !$unknown && $this->crowdedSumHolds($crowded, $left, $right);
+
+            if ($crowdedOk) {
+                foreach ($crowded as $files) {
+                    $notes[] = 'У одного филиала несколько файлов, их сумма сошлась с ОСВ до копейки: '
+                        . implode(' + ', array_map(fn (array $r) => $r['name'] . ' ' . self::money((float) $r['value']), $files));
+                }
+            } else {
+                foreach ($crowded as $files) {
+                    $unknown[] = sprintf('у одного филиала несколько документов за период (%s)', implode(', ', array_map(fn (array $r) => $r['name'] ?? $r['reason'], $files)));
+                }
+            }
+        }
 
         $row = [
             'client_id'   => $client->id,
@@ -1141,7 +1160,11 @@ class AutoAuditRunner
      * Задача, закрытая как нулевая, тоже сдача: её ноль стоит среди отчётов. Принудительно
      * закрытая с прочитанным файлом тоже: сверяем по файлу и пишем об этом пометку.
      *
-     * @return array{0: string[], 1: string[]} почему число неизвестно, и пометки к строке
+     * Несколько файлов у одного филиала сюда в причины не идут, их возвращаем отдельно
+     * (третье значение): compare() решает сам, можно ли их сложить (crowdedSumHolds).
+     *
+     * @return array{0: string[], 1: string[], 2: array<int, array[]>} почему число неизвестно, пометки к строке,
+     *         и филиалы с несколькими файлами: их отчёты
      */
     private function branchIssues(Collection $reportLogs, DocumentPeriod $period, array $reports): array
     {
@@ -1163,7 +1186,7 @@ class AutoAuditRunner
         $notes    = [];
 
         foreach ($reports as $report) {
-            $filed[(int) $report['branch_id']][] = $report['name'] ?? $report['reason'];
+            $filed[(int) $report['branch_id']][] = $report;
         }
 
         if (!$expected) {
@@ -1176,21 +1199,47 @@ class AutoAuditRunner
             );
         }
 
-        foreach ($filed as $files) {
-            if (count($files) > 1) {
-                $unknown[] = sprintf(
-                    'у одного филиала несколько документов за период (%s)',
-                    implode(', ', $files),
-                );
-            }
-        }
+        $crowded = array_values(array_filter($filed, fn (array $files) => count($files) > 1));
 
         foreach (array_unique(array_column($withFile, 'log_id')) as $logId) {
             $reason  = BuhTaskLog::FORCE_REASONS[$forcedLogs[$logId]->force_close_reason][1] ?? null;
             $notes[] = 'Задача закрыта принудительно' . ($reason ? " («{$reason}»)" : '') . ', но файл приложен: сверили по файлу';
         }
 
-        return [$unknown, $notes];
+        return [$unknown, $notes, $crowded];
+    }
+
+    /**
+     * Можно ли сложить несколько файлов одного филиала. Строго (15.12.2026):
+     *   - каждый файл прочитан и число в нём не нулевое. Пустой или нулевой отчёт рядом
+     *     с настоящим остаётся «Не удалось проверить»: лишний файл в задаче надо увидеть;
+     *   - суммы файлов одного филиала разные. Две одинаковые суммы похожи на один отчёт,
+     *     приложенный дважды: если второй филиал платит столько же и не сдал отчёт, дубль
+     *     сошёлся бы с учётом и закрыл дыру за него;
+     *   - сумма всех отчётов равна учёту до копейки, без допуска на округление.
+     * Тот же отчёт дважды при обычном учёте даёт двойную сумму, старый и исправленный тоже
+     * не сойдутся. Отсутствие другого филиала ловит не это правило, а
+     * «сдали не все филиалы», и оно по-прежнему не даёт вердикта.
+     *
+     * @param array<int, array[]> $crowded
+     */
+    private function crowdedSumHolds(array $crowded, float $left, float $right): bool
+    {
+        foreach ($crowded as $files) {
+            $values = [];
+
+            foreach ($files as $file) {
+                $value = round((float) ($file['value'] ?? 0), 2);
+
+                if ($file['status'] !== DocumentValue::FOUND || $value === 0.0 || in_array($value, $values, true)) {
+                    return false;
+                }
+
+                $values[] = $value;
+            }
+        }
+
+        return round($left - $right, 2) === 0.0;
     }
 
     /**
