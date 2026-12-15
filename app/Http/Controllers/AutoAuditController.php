@@ -29,8 +29,11 @@ use Illuminate\View\View;
  *
  * Фильтров три, все в адресе страницы и работают вместе:
  *   - отчётный период, то есть период, за который составлены документы, а не месяц
- *     задачи. По умолчанию самый свежий. Есть пункт «Все периоды» (03.12.2026): так
- *     видно разом всё, что не сошлось, без перебора месяцев и кварталов;
+ *     задачи. Есть пункт «Все периоды» (03.12.2026): так видно разом всё, что не
+ *     сошлось, без перебора месяцев и кварталов. По умолчанию (15.12.2026) вид
+ *     «Требуют внимания»: все периоды, но только ATTENTION_OUTCOMES и без принятых
+ *     руководителем. Совпавшее и принятое смотреть снова и снова незачем, а отбор по
+ *     статусу в базе ещё и не тащит в память тысячи строк «Совпало»;
  *   - проверка. По умолчанию все;
  *   - статус. По умолчанию все.
  *
@@ -67,28 +70,18 @@ class AutoAuditController extends Controller
     /** Значение фильтра периода «Все периоды». */
     public const ALL_PERIODS = 'all';
 
+    /** Значение фильтра периода «Требуют внимания»: открывается по умолчанию. */
+    public const ATTENTION = 'attention';
+
     public function index(Request $request): View
     {
         $this->allowedOnly();
 
-        // Список периодов из базы, а строки только выбранного: история растёт с каждым
-        // месяцем, и тянуть её в память целиком ради одного периода незачем.
-        // Везде только действующие строки: история лежит в той же таблице.
-        $periods = AutoAuditResult::current()
-            ->select(['period_from', 'period_to'])
-            ->distinct()
-            ->get()
-            ->sortByDesc(fn (AutoAuditResult $r) => [$r->period_to?->timestamp, $r->period_from?->timestamp])
-            ->mapWithKeys(fn (AutoAuditResult $r) => [$r->periodKey() => $r->periodLabel()])
-            ->all();
+        $periods = $this->periodOptions();
+        $period  = $this->chosenPeriod($request, $periods);
 
-        $period = $request->query('period');
-
-        if (!is_string($period) || ($period !== self::ALL_PERIODS && !array_key_exists($period, $periods))) {
-            $period = array_key_first($periods);
-        }
-
-        $allPeriods = $period === self::ALL_PERIODS;
+        $attention  = $period === self::ATTENTION;
+        $allPeriods = $attention || $period === self::ALL_PERIODS;
 
         $rule = $request->query('rule');
 
@@ -118,6 +111,14 @@ class AutoAuditController extends Controller
                 ->all()
             : [];
         $findings = $this->openFindings($keys);
+
+        if ($attention) {
+            // Принятое руководителем уходит из вида целиком, и из плиток тоже: решение по
+            // нему уже есть. Состояние считается по переписке, поэтому отсев здесь, а не в базе.
+            $inPeriodAndRule = $inPeriodAndRule
+                ->reject(fn (AutoAuditResult $r) => ($findings[$keys[$r->id] ?? ''] ?? null)?->state($r) === AutoAuditFinding::ACCEPTED)
+                ->values();
+        }
 
         $awaiting = function (AutoAuditResult $r) use ($keys, $findings): bool {
             $finding = $findings[$keys[$r->id] ?? ''] ?? null;
@@ -152,6 +153,9 @@ class AutoAuditController extends Controller
             'periods'       => $periods,
             'period'        => $period,
             'allPeriods'    => self::ALL_PERIODS,
+            'attention'     => self::ATTENTION,
+            // В «Требуют внимания» плитки только его статусов: у прочих там всегда ноль.
+            'tileOutcomes'  => $attention ? AutoAuditResult::ATTENTION_OUTCOMES : array_keys(AutoAuditResult::LABELS),
             'rule'          => $rule,
             'status'        => $status,
             // Счётчики без фильтра статуса: иначе при выборе одного статуса остальные обнулятся.
@@ -173,6 +177,41 @@ class AutoAuditController extends Controller
             // Без фильтра статуса, как плитки: число не должно зависеть от выбранной плитки.
             'awaitingCount' => $inPeriodAndRule->filter($awaiting)->count(),
         ]);
+    }
+
+    /**
+     * Периоды для списка, свежие сверху: ключ => подпись. Список берём из базы, а строки
+     * только выбранного: история растёт с каждым месяцем. Везде только действующие
+     * строки, история лежит в той же таблице.
+     *
+     * @return array<string, string>
+     */
+    private function periodOptions(): array
+    {
+        return AutoAuditResult::current()
+            ->select(['period_from', 'period_to'])
+            ->distinct()
+            ->get()
+            ->sortByDesc(fn (AutoAuditResult $r) => [$r->period_to?->timestamp, $r->period_from?->timestamp])
+            ->mapWithKeys(fn (AutoAuditResult $r) => [$r->periodKey() => $r->periodLabel()])
+            ->all();
+    }
+
+    /**
+     * Период из адреса. Нет его или мусор: «Требуют внимания». Проверок ещё не было: null,
+     * показывать нечего.
+     *
+     * @param array<string, string> $periods
+     */
+    private function chosenPeriod(Request $request, array $periods): ?string
+    {
+        $period = $request->query('period');
+
+        if (is_string($period) && (in_array($period, [self::ALL_PERIODS, self::ATTENTION], true) || array_key_exists($period, $periods))) {
+            return $period;
+        }
+
+        return $periods ? self::ATTENTION : null;
     }
 
     /** Руководитель принял объяснение: строка становится «Объяснено», пока итог тот же. */
@@ -268,6 +307,7 @@ class AutoAuditController extends Controller
     /**
      * Строки одного периода. Ключ «2026-07-01..2026-07-31»; у строки с неразобранным
      * периодом обе даты пустые, и ключ тогда «..». ALL_PERIODS: все действующие строки.
+     * ATTENTION: все периоды, но только ATTENTION_OUTCOMES, отбор в базе.
      */
     private function inPeriod(?string $period): Collection
     {
@@ -277,6 +317,13 @@ class AutoAuditController extends Controller
 
         if ($period === self::ALL_PERIODS) {
             return AutoAuditResult::current()->with('client:id,name')->get();
+        }
+
+        if ($period === self::ATTENTION) {
+            return AutoAuditResult::current()
+                ->whereIn('outcome', AutoAuditResult::ATTENTION_OUTCOMES)
+                ->with('client:id,name')
+                ->get();
         }
 
         [$from, $to] = explode('..', $period, 2);

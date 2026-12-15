@@ -118,7 +118,9 @@
                            title="Период, за который составлены документы. Отчёт за июль сдают в августе, и он здесь в июле.">Период</label>
                     <select id="period" name="period" onchange="this.form.submit()"
                             class="rounded-lg border border-slate-200 text-sm px-3 py-2">
-                        {{-- Всё, что не сошлось, разом: без перебора месяцев и кварталов. Строки идут по периодам, свежие сверху. --}}
+                        {{-- По умолчанию: за все периоды только то, где может быть ошибка, без принятого руководителем. --}}
+                        <option value="{{ $attention }}" @selected($period === $attention)>Требуют внимания</option>
+                        {{-- Всё разом, со «Совпало» и принятым: без перебора месяцев и кварталов. Строки идут по периодам, свежие сверху. --}}
                         <option value="{{ $allPeriods }}" @selected($period === $allPeriods)>Все периоды</option>
                         @foreach ($periods as $key => $label)
                             <option value="{{ $key }}" @selected($period === $key)>{{ $label }}</option>
@@ -152,8 +154,8 @@
                     <div class="text-[13px] text-slate-500">Все</div>
                     <div class="mt-1 text-2xl leading-none font-semibold text-slate-900">{{ $counts->sum() }}</div>
                 </a>
-                @foreach (AutoAuditResult::LABELS as $outcome => $label)
-                    @php $count = $counts[$outcome] ?? 0; @endphp
+                @foreach ($tileOutcomes as $outcome)
+                    @php $label = AutoAuditResult::LABELS[$outcome]; $count = $counts[$outcome] ?? 0; @endphp
                     <a href="{{ route('auto-audit.index', $status === $outcome ? $filters : $filters + ['status' => $outcome]) }}"
                        title="{{ $statusHints[$outcome] ?? '' }}" data-status="{{ $outcome }}" data-count="{{ $count }}"
                        @class(['flex flex-col justify-between px-4 py-3 transition-colors', 'bg-indigo-50' => $status === $outcome, 'bg-white hover:bg-slate-50' => $status !== $outcome])>
@@ -200,7 +202,7 @@
                             $finding = $findings[$result->key()] ?? null;
                             $findingState = $finding?->state($result);
                         @endphp
-                        {{-- Принятое остаётся на странице, но серым: смотреть на него больше не нужно. --}}
+                        {{-- Принятое серым: смотреть на него больше не нужно. В «Требуют внимания» его нет совсем. --}}
                         {{-- id для ссылки из карточки клиента (?row=…#result-…): строка подсвечена и не уходит под шапку.
                              Стили в style, а не классами: так не нужна пересборка Tailwind. --}}
                         <tr id="result-{{ $result->id }}" style="scroll-margin-top: 6rem;{{ $highlight === $result->id ? ' background-color: #fefce8;' : '' }}"

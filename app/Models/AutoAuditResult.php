@@ -55,6 +55,13 @@ class AutoAuditResult extends Model
      */
     public const FINDING_OUTCOMES = [self::MISMATCH, self::MISSING_DOCUMENT, self::WRONG_DOCUMENT, self::WRONG_PERIOD, self::UNREADABLE];
 
+    /**
+     * Итоги вида «Требуют внимания» на «Все сверки»: где может прятаться ошибка. Находки
+     * плюс «Не удалось проверить»: вопроса бухгалтеру по нему нет, но за ним бывает
+     * настоящее расхождение, система просто не прочитала число. Порядок как в LABELS.
+     */
+    public const ATTENTION_OUTCOMES = [self::MISMATCH, self::UNVERIFIED, self::MISSING_DOCUMENT, self::WRONG_DOCUMENT, self::WRONG_PERIOD, self::UNREADABLE];
+
     protected $fillable = [
         'client_id', 'rule', 'period_from', 'period_to', 'outcome',
         'left_value', 'right_value', 'difference', 'reason', 'sources', 'superseded_at',

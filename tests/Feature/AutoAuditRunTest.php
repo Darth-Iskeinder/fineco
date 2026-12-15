@@ -468,7 +468,7 @@ class AutoAuditRunTest extends TestCase
         // Исполнитель у каждого документа свой, поэтому и показан у документа, а не у строки.
         $this->assertSame(['Админ А.', 'Админ А.'], array_column($row->sources, 'employee'));
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertSeeInOrder([
                 '№4 Зарплата в Форме 161 = начислена в учёте',
                 $client->name,
@@ -1324,7 +1324,7 @@ class AutoAuditRunTest extends TestCase
         $this->assertSame(AutoAuditResult::SCAN, $results->first()->outcome);
         $this->assertSame(DocumentValue::SCAN, $results->first()->sources[0]['status']);
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertSeeInOrder([$client->name, 'по месяцу задачи', 'отчёт-фото.jpg', 'Скан, не прочитать']);
     }
 
@@ -1816,7 +1816,7 @@ class AutoAuditRunTest extends TestCase
         $this->sheets['осв.xls']['accounts']['3210'] = 100.00;
         $this->runAudit();
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertOk()
             ->assertSee('Совпало')
             ->assertDontSee('50,00');
@@ -1967,8 +1967,8 @@ class AutoAuditRunTest extends TestCase
             ->assertSee('осв.xls');
     }
 
-    /** По умолчанию виден самый свежий отчётный период. */
-    public function test_latest_period_is_shown_by_default(): void
+    /** Отдельный месяц показывает только свой период, со всеми статусами. */
+    public function test_single_period_shows_only_its_rows(): void
     {
         $june = $this->client(['name' => 'ООО Июньский ' . uniqid()]);
         $this->attachSheet($june, 'осв-июнь.xls', ['3210' => 1.00, '3410' => 1.00], month: 6);
@@ -1980,18 +1980,54 @@ class AutoAuditRunTest extends TestCase
 
         $this->runAudit();
 
-        $this->asVendor()->get(route('auto-audit.index'))
-            ->assertSee($july->name)
-            ->assertDontSee($june->name);
-
         $this->asVendor()->get(route('auto-audit.index', ['period' => '2026-06-01..2026-06-30']))
             ->assertSee($june->name)
             ->assertDontSee($july->name);
+    }
 
-        // Мусор в адресе не ломает страницу: показываем самый свежий период.
-        $this->asVendor()->get(route('auto-audit.index', ['period' => 'z']))
-            ->assertOk()
-            ->assertSee($july->name);
+    /**
+     * По умолчанию «Требуют внимания»: за все периоды, но без «Совпало», скана и принятого.
+     * «Не удалось проверить» в нём есть: за ним бывает настоящее расхождение.
+     */
+    public function test_attention_is_default_and_shows_only_risky_rows(): void
+    {
+        $row = function (string $name, string $outcome, string $month) {
+            $client = $this->client(['name' => $name . ' ' . uniqid()]);
+
+            AutoAuditResult::create([
+                'client_id' => $client->id, 'rule' => '1', 'outcome' => $outcome,
+                'period_from' => "2026-{$month}-01", 'period_to' => CarbonImmutable::parse("2026-{$month}-01")->endOfMonth()->toDateString(),
+                'sources' => [],
+            ]);
+
+            return $client;
+        };
+
+        $matched    = $row('ООО Сошлось', AutoAuditResult::MATCHED, '07');
+        $scan       = $row('ООО Скан', AutoAuditResult::SCAN, '07');
+        $mismatch   = $row('ООО Расхождение', AutoAuditResult::MISMATCH, '06');
+        $unverified = $row('ООО Непрочитанное', AutoAuditResult::UNVERIFIED, '07');
+        $missing    = $row('ООО Без файла', AutoAuditResult::MISSING_DOCUMENT, '05');
+
+        foreach ([route('auto-audit.index'), route('auto-audit.index', ['period' => 'z'])] as $url) {
+            $this->asVendor()->get($url)
+                ->assertOk()
+                ->assertSee('<option value="attention" selected>', false)
+                // Свежий период сверху, как в «Все периоды».
+                ->assertSeeInOrder([$unverified->name, $mismatch->name, $missing->name])
+                ->assertDontSee($matched->name)
+                ->assertDontSee($scan->name)
+                // Плиток «Совпало» и «Скан» в этом виде нет.
+                ->assertDontSee('data-status="matched"', false)
+                ->assertDontSee('data-status="scan"', false)
+                ->assertSee('data-status="unverified" data-count="1"', false);
+        }
+
+        // «Все периоды» по-прежнему показывает всё.
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
+            ->assertSee($matched->name)
+            ->assertSee($scan->name)
+            ->assertSee('data-status="matched" data-count="1"', false);
     }
 
     /** «Все периоды»: строки всех периодов в одной таблице, свежий период сверху. */
@@ -2039,7 +2075,7 @@ class AutoAuditRunTest extends TestCase
     {
         $this->paginationRows(205);
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertOk()
             ->assertSee('Строки 1–100 из 205')
             ->assertSee('data-count="205"', false)
@@ -2047,18 +2083,18 @@ class AutoAuditRunTest extends TestCase
             ->assertSee('ООО Страница №100')
             ->assertDontSee('ООО Страница №101');
 
-        $this->asVendor()->get(route('auto-audit.index', ['page' => 3]))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'page' => 3]))
             ->assertSee('Строки 201–205 из 205')
             ->assertSee('ООО Страница №205')
             ->assertDontSee('ООО Страница №200');
 
         // Страницы, которой уже нет (после «Принять» строк стало меньше): последняя, не пустая.
-        $this->asVendor()->get(route('auto-audit.index', ['page' => 99]))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'page' => 99]))
             ->assertOk()
             ->assertSee('Строки 201–205 из 205');
 
         // Мусор вместо номера: первая страница.
-        $this->asVendor()->get(route('auto-audit.index', ['page' => 'x']))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'page' => 'x']))
             ->assertSee('Строки 1–100 из 205');
     }
 
@@ -2076,7 +2112,7 @@ class AutoAuditRunTest extends TestCase
     {
         $this->paginationRows(3);
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertSee('ООО Страница №003')
             ->assertDontSee('Страницы таблицы');
     }
@@ -2086,7 +2122,7 @@ class AutoAuditRunTest extends TestCase
     {
         $rows = $this->paginationRows(150);
 
-        $this->asVendor()->get(route('auto-audit.index', ['row' => $rows[150]->id]))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'row' => $rows[150]->id]))
             ->assertSee('Строки 101–150 из 150')
             ->assertSee('id="result-' . $rows[150]->id . '" style="scroll-margin-top: 6rem; background-color: #fefce8;"', false)
             // В ссылках страниц row уже не нужен.
@@ -2105,7 +2141,7 @@ class AutoAuditRunTest extends TestCase
 
         $this->runAudit();
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertOk()
             ->assertSee($fine->name)
             ->assertSee($broken->name)
@@ -2147,19 +2183,19 @@ class AutoAuditRunTest extends TestCase
 
         $this->runAudit();
 
-        $this->asVendor()->get(route('auto-audit.index', ['rule' => '4']))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'rule' => '4']))
             ->assertOk()
             ->assertSee($payroll->name)
             ->assertSee($noSheet->name)
             ->assertDontSee($taxOnly->name);
 
-        $this->asVendor()->get(route('auto-audit.index', ['rule' => '3']))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'rule' => '3']))
             ->assertSee($taxOnly->name)
             ->assertSee($noSheet->name)
             ->assertDontSee($payroll->name);
 
         // Мусор в адресе не ломает страницу: показываем все проверки.
-        $this->asVendor()->get(route('auto-audit.index', ['rule' => 'x']))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'rule' => 'x']))
             ->assertOk()
             ->assertSee($taxOnly->name)
             ->assertSee($payroll->name);
@@ -2183,7 +2219,7 @@ class AutoAuditRunTest extends TestCase
         $this->runAudit();
 
         // Только расхождения по №4: остаётся одна строка.
-        $this->asVendor()->get(route('auto-audit.index', ['rule' => '4', 'status' => AutoAuditResult::MISMATCH]))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'rule' => '4', 'status' => AutoAuditResult::MISMATCH]))
             ->assertOk()
             ->assertSee($mismatch->name)
             ->assertDontSee($matched->name)
@@ -2191,12 +2227,12 @@ class AutoAuditRunTest extends TestCase
             ->assertSee('data-status="mismatch" data-count="1"', false);
 
         // Совпавшие по №3: у обоих клиентов налог сошёлся.
-        $this->asVendor()->get(route('auto-audit.index', ['rule' => '3', 'status' => AutoAuditResult::MATCHED]))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'rule' => '3', 'status' => AutoAuditResult::MATCHED]))
             ->assertSee($mismatch->name)
             ->assertSee($matched->name);
 
         // Мусор в адресе не ломает страницу: показываем все статусы.
-        $this->asVendor()->get(route('auto-audit.index', ['status' => 'x']))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all', 'status' => 'x']))
             ->assertOk()
             ->assertSee($mismatch->name)
             ->assertSee($matched->name);
@@ -2784,7 +2820,7 @@ class AutoAuditRunTest extends TestCase
 
         $document = \App\Models\BuhTaskDocument::where('name', 'отчёт.pdf')->firstOrFail();
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertOk()
             // Окно общее с «Закрытием месяца» (09.12.2026): partials.doc-viewer.
             ->assertSee('x-data="docViewerState()"', false)
@@ -2980,11 +3016,18 @@ class AutoAuditRunTest extends TestCase
 
         $this->runAudit();
 
-        $this->asVendor()->get(route('auto-audit.index'))
+        $this->asVendor()->get(route('auto-audit.index', ['period' => 'all']))
             ->assertOk()
             ->assertSee('Объяснено')
             ->assertSee('Без ответа: 0')
             ->assertDontSee(route('auto-audit.findings.accept', AutoAuditFinding::sole()));
+
+        // В «Требуют внимания» (открывается по умолчанию) принятого нет совсем, и в плитках тоже.
+        $this->asVendor()->get(route('auto-audit.index'))
+            ->assertOk()
+            ->assertDontSee('id="result-' . $mismatch->id . '"', false)
+            ->assertDontSee('Объяснено')
+            ->assertSee('data-status="mismatch" data-count="0"', false);
     }
 
     /** Принятое не переносится на новый итог: цифры сменились, строка снова ждёт ответа. */
