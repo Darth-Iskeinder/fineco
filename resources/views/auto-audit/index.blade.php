@@ -50,7 +50,7 @@
     $plural = fn (int $n, array $f) => $f[($n % 10 === 1 && $n % 100 !== 11) ? 0 : (($n % 10 >= 2 && $n % 10 <= 4 && ($n % 100 < 10 || $n % 100 >= 20)) ? 1 : 2)];
 
     // Все фильтры страницы, кроме статуса: их несут плитки и ссылка «Без ответа».
-    $filters = array_filter(['period' => $period, 'rule' => $rule, 'answer' => $unanswered ? 'none' : null]);
+    $filters = array_filter(['period' => $period, 'rule' => $rule, 'client' => $client?->id, 'answer' => $unanswered ? 'none' : null]);
 @endphp
 
 @include('auto-audit._keep-place')
@@ -114,6 +114,9 @@
                     @if ($unanswered)
                         <input type="hidden" name="answer" value="none">
                     @endif
+                    @if ($client)
+                        <input type="hidden" name="client" value="{{ $client->id }}">
+                    @endif
                     <label for="period" class="text-sm font-medium text-slate-700"
                            title="Период, за который составлены документы. Отчёт за июль сдают в августе, и он здесь в июле.">Период</label>
                     <select id="period" name="period" onchange="this.form.submit()"
@@ -136,11 +139,19 @@
                     </select>
                     @if ($showFindings)
                         {{-- Строки, по которым бухгалтер не ответил или ответ не приняли. Повторный клик снимает фильтр. --}}
-                        @php $answerFilters = array_filter(['period' => $period, 'rule' => $rule, 'status' => $status]); @endphp
+                        @php $answerFilters = array_filter(['period' => $period, 'rule' => $rule, 'client' => $client?->id, 'status' => $status]); @endphp
                         <a href="{{ route('auto-audit.index', $unanswered ? $answerFilters : $answerFilters + ['answer' => 'none']) }}"
                            title="Бухгалтер не ответил, или ответ не приняли"
                            @class(['rounded-lg border text-sm px-3 py-2 transition-colors', 'border-indigo-200 bg-indigo-50 text-indigo-700' => $unanswered, 'border-slate-200 text-slate-700 hover:bg-slate-50' => !$unanswered])>
                             Без ответа: {{ $awaitingCount }}
+                        </a>
+                    @endif
+                    @if ($client)
+                        {{-- Клиента выбирают в «Закрытии месяца», здесь его только снимают. --}}
+                        <a href="{{ route('auto-audit.index', array_filter(['period' => $period, 'rule' => $rule, 'status' => $status, 'answer' => $unanswered ? 'none' : null])) }}"
+                           title="Показать всех клиентов"
+                           class="rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm px-3 py-2">
+                            {{ $client->name }} ✕
                         </a>
                     @endif
                 </form>

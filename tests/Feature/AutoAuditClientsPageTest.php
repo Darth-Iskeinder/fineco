@@ -32,6 +32,9 @@ use Tests\TestCase;
  */
 class AutoAuditClientsPageTest extends TestCase
 {
+    /** НА УДАЛЕНИЕ (15.12.2026): тесты самой страницы удалить вместе с ней; тесты расчёта (cell, statusOf) оставить, на нём «Закрытие месяца». */
+    private const PAGE_REMOVED = 'НА УДАЛЕНИЕ: вкладка «По клиентам» отключена 15.12.2026';
+
     use DatabaseTransactions;
 
     private Tenant $tenant;
@@ -95,31 +98,37 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_vendor_sees_the_tab_always(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $this->asVendor()->get(route('auto-audit.clients'))
             ->assertOk()
             ->assertSee('По клиентам')
             ->assertSee('Все сверки');
     }
 
-    public function test_manager_needs_both_flags(): void
+    /** С 15.12.2026 вкладка только у вендора: руководителю не открывают её и оба флага. */
+    public function test_manager_does_not_see_it_even_with_both_flags(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         // Свежая модель на каждый запрос: фирма с флагами кешируется в отношении сотрудника.
         $manager = fn () => $this->employee(Role::MANAGER, 'manager.' . $this->tenant->id)->fresh();
 
-        $this->actingAs($manager(), 'employee')->get(route('auto-audit.clients'))->assertNotFound();
-
         $this->tenant->setAutoAuditEnabled(true);
+        $this->tenant->setAutoAuditClientsEnabled(true);
+
         $this->actingAs($manager(), 'employee')->get(route('auto-audit.clients'))->assertNotFound();
         // Без вкладки на «Все сверки» переключателя нет.
         $this->actingAs($manager(), 'employee')->get(route('auto-audit.index'))->assertOk()->assertDontSee('По клиентам');
 
-        $this->tenant->setAutoAuditClientsEnabled(true);
-        $this->actingAs($manager(), 'employee')->get(route('auto-audit.clients'))->assertOk();
-        $this->actingAs($manager(), 'employee')->get(route('auto-audit.index'))->assertOk()->assertSee('По клиентам');
+        $this->asVendor()->get(route('auto-audit.clients'))->assertOk();
+        $this->asVendor()->get(route('auto-audit.index'))->assertSee('По клиентам');
     }
 
     public function test_accountant_and_admin_without_vendor_do_not_see_it(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $this->tenant->setAutoAuditEnabled(true);
         $this->tenant->setAutoAuditClientsEnabled(true);
 
@@ -129,6 +138,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_card_of_another_firms_client_is_not_found(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $other = Tenant::create(['name' => 'Чужая ' . uniqid(), 'slug' => 'other-' . uniqid(), 'status' => Tenant::STATUS_ACTIVE]);
         $foreign = TenantContext::for($other, fn () => Client::create(['name' => 'Чужой клиент', 'inn' => '02101202529999']));
 
@@ -137,6 +148,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_clients_flag_command(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $this->artisan('autoaudit:access', ['--tenant' => $this->tenant->id, '--clients-on' => true])
             ->expectsOutputToContain('Вкладка «По клиентам» руководителю: видна')
             ->assertSuccessful();
@@ -193,8 +206,9 @@ class AutoAuditClientsPageTest extends TestCase
         $row->timestamps = false;
         $row->forceFill(['updated_at' => CarbonImmutable::parse('2026-10-07 23:00:00', 'UTC')])->save();
 
-        $this->asVendor()->get(route('auto-audit.clients', ['all' => 1]))
-            ->assertOk()->assertSee('Последняя проверка 08.10.2026 05:00');
+        // НА УДАЛЕНИЕ (15.12.2026), вкладка «По клиентам» отключена:
+        // $this->asVendor()->get(route('auto-audit.clients', ['all' => 1]))
+        //     ->assertOk()->assertSee('Последняя проверка 08.10.2026 05:00');
         $this->asVendor()->get(route('auto-audit.index'))
             ->assertOk()->assertSee('Данные на 08.10.2026 05:00');
     }
@@ -202,6 +216,8 @@ class AutoAuditClientsPageTest extends TestCase
     /** Ссылка с «Закрытия месяца» несёт клиента: его строка подсвечена, карточка месяца открывается сама. */
     public function test_client_from_month_closing_is_highlighted_and_opened(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $other  = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv));
@@ -346,6 +362,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_card_in_the_middle_of_a_quarter_says_where_the_tax_check_is(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv), month: 9);
         $this->item($client, $this->tax);
@@ -359,6 +377,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_page_lists_only_clients_that_need_action_by_default(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $late = $this->client(['name' => 'ОсОО Просрочка']);
         $this->item($late, $this->osv);
 
@@ -378,6 +398,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_card_shows_the_mismatch_and_whose_turn_it_is(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv));
         $this->finding($this->auditRow($client, '4', AutoAuditResult::MISMATCH));
@@ -405,13 +427,14 @@ class AutoAuditClientsPageTest extends TestCase
 
         $this->assertSame(AutoAuditClientBoard::UNVERIFIED, $this->statusOf($client, '2026-09'));
 
-        $this->asVendor()->get(route('auto-audit.clients.card', [$client->id, 'month' => '2026-09']))
+        // Карточка с файлами теперь в «Закрытии месяца» (MonthClosingPageTest). НА УДАЛЕНИЕ (15.12.2026):
+        /* $this->asVendor()->get(route('auto-audit.clients.card', [$client->id, 'month' => '2026-09']))
             ->assertOk()
             ->assertSee('Сверка не сложилась')
             ->assertSee('осв.pdf</b>, прочитан как сентябрь 2025', false)
             ->assertSee('форма.pdf</b>, прочитан как сентябрь 2026', false)
             ->assertDontSee('Ничего не требует внимания')
-            ->assertDontSee('В порядке');
+            ->assertDontSee('В порядке'); */
     }
 
     /**
@@ -429,14 +452,17 @@ class AutoAuditClientsPageTest extends TestCase
         $this->assertSame(AutoAuditClientBoard::NOTHING, $cell['status']);
         $this->assertSame('есть только ОСВ', $cell['note']);
 
-        $this->asVendor()->get(route('auto-audit.clients', ['month' => '2026-09']))
+        // НА УДАЛЕНИЕ (15.12.2026), вкладка «По клиентам» отключена:
+        /* $this->asVendor()->get(route('auto-audit.clients', ['month' => '2026-09']))
             ->assertOk()
-            ->assertDontSee('ИП Только ОСВ');
+            ->assertDontSee('ИП Только ОСВ'); */
     }
 
     /** Карточка «Сверять нечего»: спокойное пояснение, без оранжевого блока, задачи в порядке. */
     public function test_card_of_nothing_to_compare_explains_it_calmly(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->fileRead($this->doneTask($client, $this->item($client, $this->osv)), 'осв.pdf', '2026-09-01', '2026-09-30');
         $this->checkedAfterTasks();
@@ -480,6 +506,8 @@ class AutoAuditClientsPageTest extends TestCase
      */
     public function test_card_sends_the_answer_to_the_manager_on_all_checks(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv));
         $result  = $this->auditRow($client, '4', AutoAuditResult::MISMATCH);
@@ -502,6 +530,8 @@ class AutoAuditClientsPageTest extends TestCase
      */
     public function test_card_does_not_tick_a_task_whose_file_has_a_question(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $osv    = $this->doneTask($client, $this->item($client, $this->osv));
         $form   = $this->item($client, $this->form161);
@@ -525,6 +555,8 @@ class AutoAuditClientsPageTest extends TestCase
     /** Начатая и брошенная задача видна как «на паузе», а не просто «не закрыта». */
     public function test_card_shows_a_paused_overdue_task_as_paused(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         BuhTaskLog::create([
             'employee_id' => $this->admin->id, 'client_id' => $client->id,
@@ -546,6 +578,8 @@ class AutoAuditClientsPageTest extends TestCase
      */
     public function test_answers_of_any_month_wait_on_top_with_buttons(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client(['name' => 'ОсОО Февраль']);
         $this->item($client, $this->osv);
         $result  = $this->auditRow($client, '4', AutoAuditResult::MISMATCH, '2026-02-01', '2026-02-28');
@@ -570,6 +604,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_no_decision_block_without_answers(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->item($client, $this->osv);
         $this->finding($this->auditRow($client, '4', AutoAuditResult::MISMATCH));
@@ -582,6 +618,8 @@ class AutoAuditClientsPageTest extends TestCase
     /** «Принять» из карточки или блока возвращает на эту же страницу, а не на «Все сверки». */
     public function test_accept_returns_to_the_clients_page(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv));
         $result  = $this->auditRow($client, '4', AutoAuditResult::MISMATCH);
@@ -602,6 +640,8 @@ class AutoAuditClientsPageTest extends TestCase
 
     public function test_card_has_buttons_for_an_answer(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->doneTask($client, $this->item($client, $this->osv));
         $result  = $this->auditRow($client, '4', AutoAuditResult::MISMATCH);
@@ -638,15 +678,18 @@ class AutoAuditClientsPageTest extends TestCase
 
         $this->assertSame(AutoAuditClientBoard::OK, $this->statusOf($client, '2026-09'));
 
-        $this->asVendor()->get(route('auto-audit.clients', ['month' => '2026-09']))
+        // НА УДАЛЕНИЕ (15.12.2026), вкладка «По клиентам» отключена:
+        /* $this->asVendor()->get(route('auto-audit.clients', ['month' => '2026-09']))
             ->assertOk()
             ->assertSee('ОсОО Августовский вопрос')
-            ->assertSee('Август 2026: 1 вопрос · висит 24 дня');
+            ->assertSee('Август 2026: 1 вопрос · висит 24 дня'); */
     }
 
     /** Сводка по бухгалтерам считает вопросы всех месяцев таблицы, а не только выбранного. */
     public function test_team_counts_questions_of_all_months(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $client = $this->client();
         $this->item($client, $this->osv);
         $this->finding($this->auditRow($client, '4', AutoAuditResult::MISMATCH, '2026-07-01', '2026-07-31'), CarbonImmutable::parse('2026-08-20'));
@@ -662,6 +705,8 @@ class AutoAuditClientsPageTest extends TestCase
     /** Требование: таблица грузит итог константным числом запросов, сколько бы ни было клиентов. */
     public function test_query_count_does_not_grow_with_clients(): void
     {
+        $this->markTestSkipped(self::PAGE_REMOVED);
+
         $this->clients(5);
         $this->asVendor()->get(route('auto-audit.clients'))->assertOk();   // прогрев кешей справочников
         $few = $this->countQueries(fn () => $this->asVendor()->get(route('auto-audit.clients'))->assertOk());

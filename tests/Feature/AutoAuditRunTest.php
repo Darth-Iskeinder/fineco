@@ -2030,6 +2030,31 @@ class AutoAuditRunTest extends TestCase
             ->assertSee('data-status="matched" data-count="1"', false);
     }
 
+    /** Фильтр по клиенту (сюда ведёт «Закрытие месяца»): чужих строк нет, фильтр живёт в плитках и снимается крестиком. */
+    public function test_client_filter_keeps_one_client(): void
+    {
+        $make = function (string $name) {
+            $client = $this->client(['name' => $name . ' ' . uniqid()]);
+            AutoAuditResult::create([
+                'client_id' => $client->id, 'rule' => '1', 'outcome' => AutoAuditResult::MISMATCH,
+                'period_from' => '2026-07-01', 'period_to' => '2026-07-31', 'sources' => [],
+            ]);
+
+            return $client;
+        };
+
+        $mine  = $make('ООО Мой');
+        $other = $make('ООО Чужой');
+
+        $this->asVendor()->get(route('auto-audit.index', ['client' => $mine->id]))
+            ->assertOk()
+            ->assertSee($mine->name . ' ✕')
+            ->assertDontSee($other->name)
+            ->assertSee('data-status="mismatch" data-count="1"', false)
+            ->assertSee('client=' . $mine->id . '&amp;status=mismatch', false)
+            ->assertSee('<input type="hidden" name="client" value="' . $mine->id . '">', false);
+    }
+
     /** «Все периоды»: строки всех периодов в одной таблице, свежий период сверху. */
     public function test_all_periods_shows_every_period_newest_first(): void
     {

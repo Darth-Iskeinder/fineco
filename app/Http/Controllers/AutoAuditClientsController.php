@@ -2,6 +2,11 @@
 
 namespace App\Http\Controllers;
 
+// НА УДАЛЕНИЕ (15.12.2026): вкладка автоаудита «По клиентам» отключена, её работу делят «Закрытие месяца» и «Все сверки».
+// Маршруты закомментированы в routes/web.php, страница не открывается никому. Файл удалить
+// целиком вместе с resources/views/auto-audit/clients.blade.php и clients-card.blade.php.
+// Закомментировать класс нельзя: внутри докблоки /** */, они рвут общий комментарий.
+
 use App\Models\AutoAuditDocumentRead;
 use App\Models\Client;
 use App\Models\Tenant;
@@ -245,15 +250,15 @@ class AutoAuditClientsController extends Controller
         abort_unless(self::visible(), 404);
     }
 
-    /** Видна ли вкладка: вендору всегда, руководителю по двум флагам фирмы. */
+    /**
+     * Видна ли вкладка. С 15.12.2026 только вендору: её работу делят «Закрытие месяца» (у
+     * кого месяц не закрыт и за кем ход) и «Все сверки» (что именно не так). Флаг фирмы
+     * --clients-on больше ничего не открывает. Если за пару недель её никто не хватится,
+     * страницу удаляем целиком; расчёт AutoAuditClientBoard остаётся, на нём «Закрытие месяца».
+     */
     public static function visible(): bool
     {
-        if (Impersonation::isActive()) {
-            return true;
-        }
-
-        return (bool) auth('employee')->user()?->canSeeAutoAudit()
-            && (bool) Tenant::find(TenantContext::id())?->autoAuditClientsEnabled();
+        return Impersonation::isActive();
     }
 
     private function openToManager(): bool

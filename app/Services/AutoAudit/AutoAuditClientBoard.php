@@ -105,16 +105,18 @@ class AutoAuditClientBoard
         return array_map(fn (int $i) => $last->subMonths(self::WINDOW - 1 - $i), range(0, self::WINDOW - 1));
     }
 
-    /** Месяц по умолчанию: прошлый. Текущий только начался, работа за него в следующем. */
-    public static function defaultFocus(CarbonImmutable $today): CarbonImmutable
-    {
-        return $today->startOfMonth()->subMonth();
-    }
+    // НА УДАЛЕНИЕ (15.12.2026): нужно было только вкладке «По клиентам», она отключена.
+    // /** Месяц по умолчанию: прошлый. Текущий только начался, работа за него в следующем. */
+    // public static function defaultFocus(CarbonImmutable $today): CarbonImmutable
+    // {
+    //     return $today->startOfMonth()->subMonth();
+    // }
 
-    public function checkedAt(): ?CarbonImmutable
-    {
-        return $this->checkedAt;
-    }
+    // НА УДАЛЕНИЕ (15.12.2026): нужно было только вкладке «По клиентам», она отключена.
+    // public function checkedAt(): ?CarbonImmutable
+    // {
+    //     return $this->checkedAt;
+    // }
 
     /**
      * Строки таблицы.
@@ -483,30 +485,31 @@ class AutoAuditClientBoard
         return ['status' => $status, 'note' => $note, 'days' => $days, 'tasks' => $tasks, 'issues' => $issues, 'late' => null];
     }
 
-    /**
-     * Ответы бухгалтеров, которые ждут решения руководителя, за любой месяц, старые сверху.
-     *
-     * Не зависит от выбранного месяца и окна таблицы: раньше вопрос за август пропадал из
-     * виду, как только страница открывалась на сентябре (13.10.2026). Три запроса на фирму.
-     *
-     * @return array<int, array{result: AutoAuditResult, finding: AutoAuditFinding, days: int}>
-     */
-    public function chiefQueue(): array
-    {
-        $results = AutoAuditResult::current()
-            ->whereIn('outcome', AutoAuditResult::FINDING_OUTCOMES)
-            ->with('client:id,name')
-            ->get();
-
-        $findings = $this->findings($results, true);
-
-        return $results
-            ->map(fn (AutoAuditResult $r) => $this->issue($r, $findings[$r->key()] ?? null))
-            ->filter(fn (array $i) => $i['turn'] === self::TURN_CHIEF && $i['result']->client)
-            ->sortByDesc('days')
-            ->values()
-            ->all();
-    }
+    // НА УДАЛЕНИЕ (15.12.2026): нужно было только вкладке «По клиентам», она отключена.
+    // /**
+    //  * Ответы бухгалтеров, которые ждут решения руководителя, за любой месяц, старые сверху.
+    //  *
+    //  * Не зависит от выбранного месяца и окна таблицы: раньше вопрос за август пропадал из
+    //  * виду, как только страница открывалась на сентябре (13.10.2026). Три запроса на фирму.
+    //  *
+    //  * @return array<int, array{result: AutoAuditResult, finding: AutoAuditFinding, days: int}>
+    //  */
+    // public function chiefQueue(): array
+    // {
+    //     $results = AutoAuditResult::current()
+    //         ->whereIn('outcome', AutoAuditResult::FINDING_OUTCOMES)
+    //         ->with('client:id,name')
+    //         ->get();
+    //
+    //     $findings = $this->findings($results, true);
+    //
+    //     return $results
+    //         ->map(fn (AutoAuditResult $r) => $this->issue($r, $findings[$r->key()] ?? null))
+    //         ->filter(fn (array $i) => $i['turn'] === self::TURN_CHIEF && $i['result']->client)
+    //         ->sortByDesc('days')
+    //         ->values()
+    //         ->all();
+    // }
 
     /**
      * Открытые вопросы по клиентам и месяцам: тот же ответ, что дают клетки build()

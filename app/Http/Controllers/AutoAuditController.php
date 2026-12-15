@@ -6,6 +6,7 @@ use App\Jobs\RunAutoAuditJob;
 use App\Models\AutoAuditFinding;
 use App\Models\AutoAuditFindingMessage;
 use App\Models\AutoAuditResult;
+use App\Models\Client;
 use App\Models\Tenant;
 use App\Services\AutoAudit\AutoAuditQuestions;
 use App\Services\AutoAudit\AutoAuditRunner;
@@ -27,7 +28,7 @@ use Illuminate\View\View;
  * открыли (флаг autoaudit:access). Открываем по одной фирме: ложное красное подорвало бы
  * доверие к проверке с первого дня. Всем остальным страница отвечает 404, как будто её нет.
  *
- * Фильтров три, все в адресе страницы и работают вместе:
+ * Фильтров четыре, все в адресе страницы и работают вместе:
  *   - отчётный период, то есть период, за который составлены документы, а не месяц
  *     задачи. Есть пункт «Все периоды» (03.12.2026): так видно разом всё, что не
  *     сошлось, без перебора месяцев и кварталов. По умолчанию (15.12.2026) вид
@@ -35,6 +36,8 @@ use Illuminate\View\View;
  *     руководителем. Совпавшее и принятое смотреть снова и снова незачем, а отбор по
  *     статусу в базе ещё и не тащит в память тысячи строк «Совпало»;
  *   - проверка. По умолчанию все;
+ *   - клиент (client, 15.12.2026): сюда ведёт карточка «Закрытия месяца». В интерфейсе
+ *     его не выбирают, только снимают;
  *   - статус. По умолчанию все.
  *
  * Таблица выводится по PER_PAGE строк (03.12.2026). Плитки и «Без ответа» считаются по
@@ -95,7 +98,11 @@ class AutoAuditController extends Controller
             $status = null;
         }
 
+        // Один клиент: сюда ведёт карточка «Закрытия месяца», когда вопросов у клиента несколько.
+        $client = ctype_digit((string) $request->query('client')) ? (int) $request->query('client') : null;
+
         $inPeriodAndRule = $this->inPeriod($period)
+            ->filter(fn (AutoAuditResult $r) => $client === null || $r->client_id === $client)
             // «Нет документа» бывает общим для нескольких проверок: строка видна под каждой.
             ->filter(fn (AutoAuditResult $r) => $rule === null || in_array((int) $rule, $r->ruleNumbers(), true));
 
@@ -158,6 +165,7 @@ class AutoAuditController extends Controller
             'tileOutcomes'  => $attention ? AutoAuditResult::ATTENTION_OUTCOMES : array_keys(AutoAuditResult::LABELS),
             'rule'          => $rule,
             'status'        => $status,
+            'client'        => $client === null ? null : Client::withTrashed()->find($client, ['id', 'name']),
             // Счётчики без фильтра статуса: иначе при выборе одного статуса остальные обнулятся.
             'counts'        => $inPeriodAndRule->countBy('outcome'),
             // Прогон сдвигает время обновления у каждой действующей строки, даже если итог
@@ -378,10 +386,13 @@ class AutoAuditController extends Controller
 
     private function allowedOnly(): void
     {
-        abort_unless(
-            Impersonation::isActive() || auth('employee')->user()?->canSeeAutoAudit(),
-            404,
-        );
+        abort_unless(self::visible(), 404);
+    }
+
+    /** Видна ли страница: вендору всегда, руководителю по флагу фирмы. Нужна и «Закрытию месяца» для ссылки сюда. */
+    public static function visible(): bool
+    {
+        return Impersonation::isActive() || (bool) auth('employee')->user()?->canSeeAutoAudit();
     }
 
     private function state(): ?array

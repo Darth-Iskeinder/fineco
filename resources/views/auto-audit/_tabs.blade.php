@@ -1,5 +1,7 @@
-{{-- Вкладки автоаудита. «По клиентам» видна не всем (AutoAuditClientsController::visible),
-     без неё вкладок нет вовсе: одна вкладка ни к чему. --}}
+{{-- НА УДАЛЕНИЕ (15.12.2026): вкладка автоаудита «По клиентам» отключена, её работу делят «Закрытие месяца» и «Все сверки».
+     Вкладок больше нет: страница автоаудита одна, «Все сверки». Файл и его @include на
+     «Все сверки» удалить вместе со страницей. Прежняя разметка:
+
 @if (\App\Http\Controllers\AutoAuditClientsController::visible())
     <nav class="inline-flex gap-1 rounded-lg bg-slate-100 p-[3px] {{ $class ?? '' }}" aria-label="Автоаудит">
         @foreach (['auto-audit.clients' => 'По клиентам', 'auto-audit.index' => 'Все сверки'] as $route => $label)
@@ -11,3 +13,4 @@
         @endforeach
     </nav>
 @endif
+--}}

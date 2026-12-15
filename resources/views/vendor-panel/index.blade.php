@@ -102,7 +102,8 @@
                                     @php($auditFlags = array_filter([
                                         'страница'    => $tenant->autoAuditEnabled(),
                                         'находки'     => $tenant->autoAuditFindingsEnabled(),
-                                        'по клиентам' => $tenant->autoAuditClientsEnabled(),
+                                        /* НА УДАЛЕНИЕ (15.12.2026): флаг вкладки «По клиентам» больше ничего не открывает.
+                                        'по клиентам' => $tenant->autoAuditClientsEnabled(), */
                                         'ночью'       => $tenant->autoAuditNightly(),
                                     ]))
                                     <div class="flex flex-wrap gap-1">

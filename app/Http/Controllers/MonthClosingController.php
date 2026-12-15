@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AutoAuditDocumentRead;
 use App\Models\Client;
 use App\Models\Tenant;
 use App\Services\AutoAudit\AutoAuditQuestions;
@@ -129,6 +130,11 @@ class MonthClosingController extends Controller
         $employees = $data['employees'];
         $cell      = $row['cells'][$focus->format('Y-m')];
 
+        // Какой период система прочитала из каждого файла автоаудита. Нужен, когда сверка не
+        // сложилась: так видно, что ОСВ «за август 2026» на деле за август 2025. Раньше это
+        // показывала только вкладка «По клиентам», с 15.12.2026 она скрыта.
+        $documentIds = collect($cell['audit']['tasks'] ?? [])->flatMap(fn (array $t) => $t['log']?->documents?->pluck('id') ?? [])->all();
+
         return view('month-closing.card', [
             'row'       => $row,
             'months'    => $months,
@@ -141,7 +147,8 @@ class MonthClosingController extends Controller
             'today'     => $today,
             'autoAudit' => $data['autoAudit'],
             'taxes'     => $data['taxes'],
-            'auditLink' => AutoAuditClientsController::visible(),
+            'auditLink' => AutoAuditController::visible(),
+            'reads'     => $documentIds ? AutoAuditDocumentRead::whereIn('document_id', $documentIds)->get()->keyBy('document_id') : collect(),
         ]);
     }
 

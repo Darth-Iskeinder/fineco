@@ -32,7 +32,8 @@ class Tenant extends Model
     public const SETTING_AUTO_AUDIT_FINDINGS = 'auto_audit_findings';
 
     /** Ключ в settings: руководитель фирмы видит вкладку автоаудита «По клиентам». */
-    public const SETTING_AUTO_AUDIT_CLIENTS = 'auto_audit_clients';
+    // НА УДАЛЕНИЕ (15.12.2026): флаг вкладки «По клиентам».
+    // public const SETTING_AUTO_AUDIT_CLIENTS = 'auto_audit_clients';
 
     /** Ключ в settings: первый отчётный месяц, который автоаудит проверяет в фирме, '2026-09'. */
     public const SETTING_AUTO_AUDIT_FROM = 'auto_audit_from';
@@ -169,21 +170,23 @@ class Tenant extends Model
         $this->save();
     }
 
-    /**
-     * Видит ли руководитель фирмы вкладку «По клиентам»: клиенты по месяцам и за кем ход.
-     * Без открытой страницы автоаудита (autoAuditEnabled) от флага толку нет. Вендору,
-     * зашедшему в фирму, вкладка видна всегда.
-     */
-    public function autoAuditClientsEnabled(): bool
-    {
-        return (bool) ($this->settings[self::SETTING_AUTO_AUDIT_CLIENTS] ?? false);
-    }
-
-    public function setAutoAuditClientsEnabled(bool $enabled): void
-    {
-        $this->settings = array_merge($this->settings ?? [], [self::SETTING_AUTO_AUDIT_CLIENTS => $enabled]);
-        $this->save();
-    }
+    // НА УДАЛЕНИЕ (15.12.2026): флаг вкладки «По клиентам», вкладка отключена. Ключ
+    // auto_audit_clients в settings фирм остаётся, он ни на что не влияет.
+    // /**
+    //  * Видит ли руководитель фирмы вкладку «По клиентам»: клиенты по месяцам и за кем ход.
+    //  * Без открытой страницы автоаудита (autoAuditEnabled) от флага толку нет. Вендору,
+    //  * зашедшему в фирму, вкладка видна всегда.
+    //  */
+    // public function autoAuditClientsEnabled(): bool
+    // {
+    //     return (bool) ($this->settings[self::SETTING_AUTO_AUDIT_CLIENTS] ?? false);
+    // }
+    //
+    // public function setAutoAuditClientsEnabled(bool $enabled): void
+    // {
+    //     $this->settings = array_merge($this->settings ?? [], [self::SETTING_AUTO_AUDIT_CLIENTS => $enabled]);
+    //     $this->save();
+    // }
 
     /**
      * Видит ли руководитель фирмы раздел «Расчёты с клиентами» (settlements:access).

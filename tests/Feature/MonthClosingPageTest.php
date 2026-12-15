@@ -460,7 +460,8 @@ class MonthClosingPageTest extends TestCase
 
     /**
      * «Открыть в автоаудите»: один вопрос в месяце ведёт прямо на его строку во «Все сверки»,
-     * несколько ведут на «По клиентам» к этому клиенту и месяцу, где они все в карточке.
+     * несколько ведут на «Все сверки» только по этому клиенту (вкладка «По клиентам» скрыта
+     * с 15.12.2026). Период у них один, значит он.
      */
     public function test_auto_audit_link_points_at_the_question_or_the_client(): void
     {
@@ -488,9 +489,65 @@ class MonthClosingPageTest extends TestCase
         $html = $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
             ->assertOk()->assertSee('Открыть в автоаудите')->getContent();
 
-        $this->assertStringContainsString('client=' . $client->id, $html);
-        $this->assertStringContainsString('month=2026-09', $html);
+        $this->assertStringContainsString(e(route('auto-audit.index', ['period' => '2026-09-01..2026-09-30', 'client' => $client->id])), $html);
         $this->assertStringNotContainsString('row=', $html);
+        $this->assertStringNotContainsString('auto-audit/clients', $html);
+    }
+
+    /** Ссылку видит руководитель, которому открыт автоаудит: флаг «По клиентам» не нужен. */
+    public function test_manager_gets_the_auto_audit_link_without_clients_tab(): void
+    {
+        $osv    = $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET);
+        $client = $this->client();
+        $this->task($client, $this->item($client, $osv), 10, 'completed');
+        AutoAuditResult::create([
+            'client_id' => $client->id, 'rule' => '1', 'period_from' => '2026-09-01', 'period_to' => '2026-09-30',
+            'outcome' => AutoAuditResult::MISMATCH, 'left_value' => 1000, 'right_value' => 500, 'difference' => 500, 'sources' => [],
+        ]);
+        $this->tenant->setAutoAuditEnabled(true);
+        $this->tenant->setMonthClosingEnabled(true);
+
+        $manager = $this->employee(Role::MANAGER, 'manager.' . $this->tenant->id)->fresh();
+
+        $this->actingAs($manager, 'employee')->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()
+            ->assertSee('Открыть в автоаудите');
+    }
+
+    /**
+     * ОСВ и форма 161 сданы, а пары нет: ОСВ на деле за прошлый год. Раньше это видела только
+     * вкладка «По клиентам», с 15.12.2026 карточка месяца: оранжевый «?» и прочитанные периоды.
+     */
+    public function test_card_shows_files_when_audit_could_not_pair_them(): void
+    {
+        $client = $this->client();
+        $osv    = $this->task($client, $this->item($client, $this->service('ОСВ', 5, AutoAuditRunner::REF_BALANCE_SHEET)), 10, 'completed');
+        $form   = $this->task($client, $this->item($client, $this->service('Форма 161', 5, AutoAuditRunner::REF_FORM_161)), 10, 'completed');
+
+        foreach ([[$osv, 'осв.pdf', '2025-09-01', '2025-09-30', 'osv'], [$form, 'форма.pdf', '2026-09-01', '2026-09-30', 'f161']] as [$log, $name, $from, $to, $side]) {
+            $document = $log->documents()->create(['path' => "buh_task_documents/{$log->id}/{$name}", 'name' => $name]);
+            \App\Models\AutoAuditDocumentRead::create([
+                'document_id' => $document->id, 'client_id' => $client->id, 'side' => $side,
+                'path' => $document->path, 'period_from' => $from, 'period_to' => $to, 'status' => 'found',
+            ]);
+        }
+
+        // Прогон был после закрытия задач: иначе месяц ждал бы ночной проверки.
+        AutoAuditResult::create([
+            'client_id' => $this->client()->id, 'rule' => '4', 'period_from' => '2026-06-01', 'period_to' => '2026-06-30',
+            'outcome' => AutoAuditResult::MATCHED, 'left_value' => 1, 'right_value' => 1, 'difference' => 0, 'sources' => [],
+        ]);
+        $this->tenant->setAutoAuditEnabled(true);
+
+        $this->asVendor()->get(route('month-closing.card', [$client->id, 'month' => '2026-09']))
+            ->assertOk()
+            ->assertSee('Автоаудит не смог сверить')
+            ->assertSee('периоды в документах не совпали')
+            ->assertSee('осв.pdf</b>, прочитан как сентябрь 2025', false)
+            ->assertSee('форма.pdf</b>, прочитан как сентябрь 2026', false)
+            ->assertDontSee('Вопросов автоаудита нет')
+            // Строк сверки нет: во «Все сверки» вести не к чему.
+            ->assertDontSee('Открыть в автоаудите');
     }
 
     public function test_handed_log_does_not_count(): void
