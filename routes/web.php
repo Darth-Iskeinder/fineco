@@ -246,8 +246,8 @@ Route::middleware('auth:employee')->group(function () {
         Route::get('/{client}/estimate/pdf', [EstimateController::class, 'pdf'])->name('estimate.pdf');
 
         // Индивидуальное расписание БП у клиента (override дефолта)
-        Route::put('/{client}/services/{service}/schedule', [ClientServiceScheduleController::class, 'update'])->name('service-schedule.update');
-        Route::delete('/{client}/services/{service}/schedule', [ClientServiceScheduleController::class, 'destroy'])->name('service-schedule.destroy');
+        // Окно срока только проверяет и показывает; записывает общая кнопка сметы.
+        Route::post('/{client}/services/{service}/schedule/preview', [ClientServiceScheduleController::class, 'preview'])->name('service-schedule.preview');
     });
 
     // Модуль БухСмета

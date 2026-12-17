@@ -9,12 +9,14 @@ use App\Models\Estimate;
 use App\Models\EstimateItem;
 use App\Models\Role;
 use App\Models\Service;
+use App\Services\ClientScheduleOverride;
 use App\Services\ClientServiceCatalog;
 use App\Services\PricingCalculator;
 use App\Services\TaskHandover;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
 
@@ -430,9 +432,19 @@ class EstimateController extends Controller
             'closed'                               => 'nullable|array',
             'closed.*.id'                          => 'required|integer',
             'closed.*.tasks_end_at'                => 'required|date',
+            // Сроки из окна «изменить»: с 17.12.2026 записываются здесь, общей кнопкой.
+            'schedules'                            => 'nullable|array',
+            'schedules.*.service_id'               => 'required|integer',
+            'schedules.*.reset'                    => 'boolean',
         ]);
 
-        return DB::transaction(function () use ($request, $client) {
+        $schedules = $this->validatedSchedules($request->input('schedules', []));
+
+        return DB::transaction(function () use ($request, $client, $schedules) {
+            foreach ($schedules as [$service, $attrs]) {
+                ClientScheduleOverride::save($client, $service, $attrs);
+            }
+
             $estimate = Estimate::firstOrCreate(
                 ['client_id' => $client->id],
                 ['total' => 0]
@@ -675,51 +687,7 @@ class EstimateController extends Controller
                 $keptRootIds[] = $parent->id;
             }
 
-            // Позиции, которых больше нет в присланных: часть закрываем датой, часть удаляем.
-            //
-            // Закрываем те, по которым есть хоть одна отметка о выполнении: у логов
-            // внешний ключ на позицию с каскадным удалением, и удаление стёрло бы всю
-            // историю за прошлые месяцы. Такое бывает при каждой смене режима
-            // налогообложения, а история нужна.
-            //
-            // Удаляем те, где истории нет: БП добавили в смету и передумали, терять нечего.
-            $removedRootIds = $existingRoots->pluck('id')->diff($keptRootIds)->values();
-            if ($removedRootIds->isNotEmpty()) {
-                // Уже закрытые пропускаем: дата у них стоит, второй раз закрывать нечего.
-                $removed = $existingRoots->whereIn('id', $removedRootIds)
-                    ->reject(fn ($r) => $r->isClosed());
-
-                $itemIds = $removed->pluck('id')
-                    ->merge($removed->flatMap(fn ($r) => $r->children->pluck('id')))
-                    ->all();
-
-                $withHistory = $itemIds
-                    ? BuhTaskLog::whereIn('estimate_item_id', $itemIds)->distinct()->pluck('estimate_item_id')->flip()
-                    : collect();
-
-                $closingIds = [];
-                $deletingIds = [];
-                foreach ($removed as $item) {
-                    $hasHistory = $withHistory->has($item->id)
-                        || $item->children->contains(fn ($c) => $withHistory->has($c->id));
-                    if ($hasHistory) {
-                        $closingIds[] = $item->id;
-                    } else {
-                        $deletingIds[] = $item->id;
-                    }
-                }
-
-                if ($closingIds) {
-                    $estimate->items()->whereIn('id', $closingIds)->update([
-                        'tasks_end_at' => EstimateItem::tasksEndForClosing()->toDateString(),
-                    ]);
-                }
-
-                if ($deletingIds) {
-                    $estimate->items()->whereIn('parent_id', $deletingIds)->delete();
-                    $estimate->items()->whereIn('id', $deletingIds)->delete();
-                }
-            }
+            $this->retireRemovedItems($estimate, $existingRoots, $keptRootIds);
 
             // Правка даты у завершённых позиций: у квартальных и годовых БП последняя
             // декларация за отработанный период сдаётся уже после конца месяца.
@@ -746,6 +714,78 @@ class EstimateController extends Controller
                 'updated_at' => $estimate->updated_at->format('d.m.Y H:i'),
             ]);
         });
+    }
+
+    /**
+     * Сроки из окна «изменить», проверенные до записи: ошибка в одном сроке не даёт
+     * сохранить смету наполовину. Возвращает пары [БП, расписание или null для сброса].
+     *
+     * @return array<int, array{0: Service, 1: ?array}>
+     */
+    private function validatedSchedules(array $rows): array
+    {
+        $services = Service::whereIn('id', array_column($rows, 'service_id'))->get()->keyBy('id');
+
+        $result = [];
+        foreach ($rows as $row) {
+            $service = $services->get((int) $row['service_id']);
+            abort_unless($service, 422, 'Бизнес-процесс для срока не найден. Обновите страницу.');
+
+            $result[] = [$service, !empty($row['reset']) ? null : ClientScheduleOverride::validate($row)];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Позиции, которых больше нет в присланных: часть закрываем датой, часть удаляем.
+     *
+     * Закрываем те, по которым есть хоть одна отметка о выполнении: у логов
+     * внешний ключ на позицию с каскадным удалением, и удаление стёрло бы всю
+     * историю за прошлые месяцы. Такое бывает при каждой смене режима
+     * налогообложения, а история нужна.
+     *
+     * Удаляем те, где истории нет: БП добавили в смету и передумали, терять нечего.
+     */
+    private function retireRemovedItems(Estimate $estimate, Collection $existingRoots, array $keptRootIds): void
+    {
+        $removedRootIds = $existingRoots->pluck('id')->diff($keptRootIds)->values();
+        if ($removedRootIds->isNotEmpty()) {
+            // Уже закрытые пропускаем: дата у них стоит, второй раз закрывать нечего.
+            $removed = $existingRoots->whereIn('id', $removedRootIds)
+                ->reject(fn ($r) => $r->isClosed());
+
+            $itemIds = $removed->pluck('id')
+                ->merge($removed->flatMap(fn ($r) => $r->children->pluck('id')))
+                ->all();
+
+            $withHistory = $itemIds
+                ? BuhTaskLog::whereIn('estimate_item_id', $itemIds)->distinct()->pluck('estimate_item_id')->flip()
+                : collect();
+
+            $closingIds = [];
+            $deletingIds = [];
+            foreach ($removed as $item) {
+                $hasHistory = $withHistory->has($item->id)
+                    || $item->children->contains(fn ($c) => $withHistory->has($c->id));
+                if ($hasHistory) {
+                    $closingIds[] = $item->id;
+                } else {
+                    $deletingIds[] = $item->id;
+                }
+            }
+
+            if ($closingIds) {
+                $estimate->items()->whereIn('id', $closingIds)->update([
+                    'tasks_end_at' => EstimateItem::tasksEndForClosing()->toDateString(),
+                ]);
+            }
+
+            if ($deletingIds) {
+                $estimate->items()->whereIn('parent_id', $deletingIds)->delete();
+                $estimate->items()->whereIn('id', $deletingIds)->delete();
+            }
+        }
     }
 
     /**

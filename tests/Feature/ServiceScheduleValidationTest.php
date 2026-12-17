@@ -251,7 +251,7 @@ class ServiceScheduleValidationTest extends TestCase
         }
 
         $this->actingAs($this->admin, 'employee')
-            ->putJson("/clients/{$client->id}/services/{$service->id}/schedule", [
+            ->postJson("/clients/{$client->id}/services/{$service->id}/schedule/preview", [
                 'periodicity' => 'Ежемесячно',
             ])
             ->assertStatus(422)
@@ -268,7 +268,7 @@ class ServiceScheduleValidationTest extends TestCase
         }
 
         $this->actingAs($this->admin, 'employee')
-            ->putJson("/clients/{$client->id}/services/{$service->id}/schedule", [
+            ->postJson("/clients/{$client->id}/services/{$service->id}/schedule/preview", [
                 'periodicity' => 'Ежемесячно',
                 'start_day'   => [20],
             ])
@@ -286,7 +286,7 @@ class ServiceScheduleValidationTest extends TestCase
         }
 
         $this->actingAs($this->admin, 'employee')
-            ->putJson("/clients/{$client->id}/services/{$service->id}/schedule", [
+            ->postJson("/clients/{$client->id}/services/{$service->id}/schedule/preview", [
                 'periodicity' => 'По запросу',
             ])
             ->assertSuccessful();
@@ -303,7 +303,7 @@ class ServiceScheduleValidationTest extends TestCase
         }
 
         $this->actingAs($this->admin, 'employee')
-            ->putJson("/clients/{$client->id}/services/{$service->id}/schedule", [])
+            ->postJson("/clients/{$client->id}/services/{$service->id}/schedule/preview", [])
             ->assertSuccessful();
     }
 }

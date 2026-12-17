@@ -511,13 +511,13 @@
                     <div class="flex items-center gap-2 ml-auto">
                         <button type="button" @click="showScheduleModal = false"
                                 class="px-4 py-2 text-sm font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 transition-colors">Отмена</button>
-                        <button type="button" @click="saveSchedule()" :disabled="scheduleSaving"
+                        <button type="button" @click="applySchedule()" :disabled="scheduleSaving"
                                 class="inline-flex items-center px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-60 transition-colors">
                             <svg x-show="scheduleSaving" class="w-4 h-4 mr-1.5 animate-spin" fill="none" viewBox="0 0 24 24">
                                 <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
                                 <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
                             </svg>
-                            <span x-text="scheduleSaving ? 'Сохранение...' : 'Сохранить'"></span>
+                            <span x-text="scheduleSaving ? 'Проверяю…' : 'Применить'"></span>
                         </button>
                     </div>
                 </div>
@@ -594,8 +594,14 @@
 function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initialUpdatedAt, allServices, specialFlags, periodicities, canAssign, assigneeOptions) {
     // Как было при последнем сохранении (04.12.2026). Лежит вне Alpine, чтобы не стать
     // реактивным; пересчёт будит savedVersion. Сравниваем только то, что уходит на сервер
-    // при сохранении: расписание сохраняется своим окном сразу и в счёт не идёт.
-    const saved = { bps: {}, extras: new WeakMap(), extrasList: [], closed: {}, notes: '' };
+    // при сохранении. С 17.12.2026 туда уходит и срок из окна «изменить»: оно больше
+    // не пишет само, строка с новым сроком считается изменённой.
+    const saved = { bps: {}, extras: new WeakMap(), extrasList: [], closed: {}, notes: '', schedules: {} };
+    // Срок хранится на паре (клиент, БП), поэтому сравниваем по БП, а не по строке.
+    const schedSig = (row) => row.schedule
+        ? JSON.stringify([!!row.schedule.is_custom, row.schedule.periodicity || '',
+            row.schedule.start_month || [], row.schedule.start_day || []])
+        : '';
     const bpSig = (bp) => bp.enabled
         ? JSON.stringify([Number(bp.quantity) || 1, Number(bp.assignee_id) || null, (bp.children || []).map(c => !!c.enabled)])
         : 'off';
@@ -629,6 +635,8 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
         showStartDayPicker: false,
         scheduleBp: null,
         scheduleSaving: false,
+        // Сроки, применённые в окне и ещё не сохранённые: service_id → что отправить.
+        pendingSchedules: {},
         scheduleForm: { periodicity: '', start_month: [], start_day: [] },
 
         // Снимок состояния тумблеров на момент загрузки: по нему отличаем БП,
@@ -657,19 +665,32 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
             saved.closed = {};
             this.closed.forEach(c => { saved.closed[c.id] = c.tasks_end_at || ''; });
             saved.notes = this.notes || '';
+            saved.schedules = {};
+            [...this.tariffBPs, ...this.extras].forEach(row => {
+                if (row.service_id && row.schedule) saved.schedules[row.service_id] = schedSig(row);
+            });
+            this.pendingSchedules = {};
             this.savedVersion++;
         },
 
         bpChanged(bp) {
             this.savedVersion;
-            return saved.bps[bp.row_key] !== undefined && saved.bps[bp.row_key] !== bpSig(bp);
+            return (saved.bps[bp.row_key] !== undefined && saved.bps[bp.row_key] !== bpSig(bp))
+                || this.scheduleChanged(bp);
+        },
+
+        /** Срок строки поменяли в окне «изменить» и ещё не сохранили. */
+        scheduleChanged(row) {
+            this.savedVersion;
+            const was = saved.schedules[row.service_id];
+            return !!row.schedule && was !== undefined && was !== schedSig(row);
         },
 
         /** Новая доп. услуга тоже считается изменением: её ещё нет на сервере. */
         extraChanged(ex) {
             this.savedVersion;
             const was = saved.extras.get(raw(ex));
-            return was === undefined || was !== extraSig(ex);
+            return was === undefined || was !== extraSig(ex) || this.scheduleChanged(ex);
         },
 
         /** Сколько строк изменено. Кнопка горит от этого числа, но и при нуле нажимается. */
@@ -959,24 +980,30 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
             });
         },
 
-        async saveSchedule() {
+        /**
+         * Окно срока ничего не записывает (17.12.2026). Сервер проверяет расписание
+         * и возвращает подпись срока, строка показывает её сразу, а записывает
+         * общая кнопка внизу вместе с остальной сметой.
+         */
+        async previewSchedule(body) {
             if (!this.scheduleBp) return;
             this.scheduleSaving = true;
             try {
-                const res = await fetch('/clients/' + this.clientId + '/services/' + this.scheduleBp.service_id + '/schedule', {
-                    method: 'PUT',
+                const res = await fetch('/clients/' + this.clientId + '/services/' + this.scheduleBp.service_id + '/schedule/preview', {
+                    method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
                         'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
                         'Accept': 'application/json',
                     },
-                    body: JSON.stringify(this.scheduleForm),
+                    body: JSON.stringify(body),
                 });
                 const data = await res.json();
                 if (data.success) {
+                    const serviceId = this.scheduleBp.service_id;
                     this.applyScheduleResponse(data);
+                    this.pendingSchedules[serviceId] = { service_id: serviceId, ...body };
                     this.showScheduleModal = false;
-                    this.showToast('Индивидуальное расписание сохранено', 'success');
                 } else {
                     this.showToast(data.message || 'Ошибка', 'error');
                 }
@@ -986,30 +1013,8 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
             this.scheduleSaving = false;
         },
 
-        async resetSchedule() {
-            if (!this.scheduleBp) return;
-            this.scheduleSaving = true;
-            try {
-                const res = await fetch('/clients/' + this.clientId + '/services/' + this.scheduleBp.service_id + '/schedule', {
-                    method: 'DELETE',
-                    headers: {
-                        'X-CSRF-TOKEN': document.querySelector('meta[name=csrf-token]').content,
-                        'Accept': 'application/json',
-                    },
-                });
-                const data = await res.json();
-                if (data.success) {
-                    this.applyScheduleResponse(data);
-                    this.showScheduleModal = false;
-                    this.showToast('Сброшено к дефолтному расписанию', 'success');
-                } else {
-                    this.showToast(data.message || 'Ошибка', 'error');
-                }
-            } catch(e) {
-                this.showToast('Ошибка: ' + e.message, 'error');
-            }
-            this.scheduleSaving = false;
-        },
+        applySchedule() { return this.previewSchedule({ ...this.scheduleForm, reset: false }); },
+        resetSchedule() { return this.previewSchedule({ reset: true }); },
 
         /** Кнопка «Сохранить»: сперва предупреждаем про новые БП, если они есть. */
         save() {
@@ -1040,6 +1045,7 @@ function estimatePage(clientId, tariffBPs, extras, closed, initialNotes, initial
                         tariff_bps: this.tariffBPs,
                         extras:     this.extras,
                         closed:     this.closed.map(c => ({ id: c.id, tasks_end_at: c.tasks_end_at })),
+                        schedules:  Object.values(this.pendingSchedules),
                     }),
                 });
                 const data = await res.json();
