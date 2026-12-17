@@ -796,10 +796,12 @@
                                         </template>
                                     </dd>
                                 </div>
+                                {{-- НА УДАЛЕНИЕ (17.12.2026): тариф в карточке скрыт, пока не решили, нужен ли он вообще.
                                 <div>
                                     <dt class="text-sm font-medium text-slate-500">Тариф</dt>
                                     <dd class="mt-1 text-sm text-slate-900 font-semibold" x-text="client.tariff ? client.tariff.name : '—'"></dd>
                                 </div>
+                                --}}
                                 <div>
                                     <dt class="text-sm font-medium text-slate-500">С кем составлен договор</dt>
                                     <dd class="mt-1 text-sm text-slate-900" x-text="client.contract_with || '—'"></dd>
@@ -867,6 +869,8 @@
                                 </p>
                             </div>
                             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-4">
+                                {{-- НА УДАЛЕНИЕ (17.12.2026): выбор тарифа скрыт, пока не решили, нужен ли он вообще.
+                                     Сохранение тариф не стирает: form.contract.tariff_id заполняется из клиента, а не из этого поля.
                                 <div>
                                     <label class="block text-sm font-medium text-slate-700 mb-1">Тариф</label>
                                     <select x-model="form.contract.tariff_id" class="block w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500">
@@ -876,6 +880,7 @@
                                         </template>
                                     </select>
                                 </div>
+                                --}}
                                 <div>
                                     <label class="block text-sm font-medium text-slate-700 mb-1">С кем составлен договор</label>
                                     <input type="text" x-model="form.contract.contract_with" class="block w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500">

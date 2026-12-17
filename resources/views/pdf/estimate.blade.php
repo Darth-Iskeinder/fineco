@@ -52,12 +52,14 @@
         <span>{{ $client->taxSystem->name }}</span>
     </div>
     @endif
+    {{-- НА УДАЛЕНИЕ (17.12.2026): тариф в шапке скрыт, как и в карточке клиента.
     @if($client->tariff)
     <div class="meta-item">
         <label>Тариф</label>
         <span>{{ $client->tariff->name }}</span>
     </div>
     @endif
+    --}}
 </div>
 
 <table>
@@ -67,9 +69,13 @@
             <th>Наименование услуги</th>
             <th style="width: 80px;">Тип</th>
             <th style="width: 110px;">Периодичность</th>
+            {{-- НА УДАЛЕНИЕ (17.12.2026): цена, количество, сумма и строка «Итого» скрыты.
+                 Возвращать вместе: эти три <th>, по три <td> в строках позиции и подпозиции,
+                 tfoot ниже и colspan="7" у пустой строки (сейчас 4).
             <th style="width: 85px;" class="right">Цена</th>
             <th style="width: 45px;" class="right">Кол.</th>
             <th style="width: 95px;" class="right">Сумма</th>
+            --}}
         </tr>
     </thead>
     <tbody>
@@ -87,9 +93,11 @@
                     @endif
                 </td>
                 <td>{{ $item->periodicity ?? '—' }}</td>
+                {{-- НА УДАЛЕНИЕ (17.12.2026): цена, кол., сумма
                 <td class="right">{{ number_format($item->cost, 0, ',', ' ') }}</td>
                 <td class="right">{{ $item->quantity }}</td>
                 <td class="right">{{ number_format($item->total, 0, ',', ' ') }} сом</td>
+                --}}
             </tr>
             @foreach($item->children as $child)
             <tr class="child-row">
@@ -97,23 +105,27 @@
                 <td class="child-name">↳ {{ $child->name }}</td>
                 <td></td>
                 <td>{{ $child->periodicity ?? '—' }}</td>
+                {{-- НА УДАЛЕНИЕ (17.12.2026): цена, кол., сумма
                 <td class="right">{{ number_format($child->cost, 0, ',', ' ') }}</td>
                 <td class="right">{{ $child->quantity }}</td>
                 <td class="right">{{ number_format($child->total, 0, ',', ' ') }} сом</td>
+                --}}
             </tr>
             @endforeach
         @empty
             <tr>
-                <td colspan="7" style="text-align: center; color: #94a3b8; padding: 24px;">Нет позиций в смете</td>
+                <td colspan="4" style="text-align: center; color: #94a3b8; padding: 24px;">Нет позиций в смете</td>
             </tr>
         @endforelse
     </tbody>
+    {{-- НА УДАЛЕНИЕ (17.12.2026): строка «Итого» скрыта вместе с ценами.
     <tfoot>
         <tr>
             <td colspan="6" class="right">Итого:</td>
             <td class="right">{{ number_format($estimate->total, 0, ',', ' ') }} сом</td>
         </tr>
     </tfoot>
+    --}}
 </table>
 
 @if($estimate->notes)

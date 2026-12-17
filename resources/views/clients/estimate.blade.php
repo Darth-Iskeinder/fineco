@@ -59,7 +59,9 @@
                 <p class="text-xs text-slate-500 mt-0.5 truncate">
                     ИНН: {{ $client->inn }}
                     @if($client->taxSystem) · {{ $client->taxSystem->name }} @endif
+                    {{-- НА УДАЛЕНИЕ (17.12.2026): тариф в шапке сметы скрыт, как в карточке и в PDF.
                     @if($client->tariff) · Тариф: {{ $client->tariff->name }} @endif
+                    --}}
                 </p>
             </div>
 
@@ -67,8 +69,11 @@
                  кнопкой внизу. Здесь остались итог, PDF и время сохранения. --}}
             <div class="flex items-center gap-4 flex-shrink-0">
                 <div class="text-right">
+                    {{-- НА УДАЛЕНИЕ (17.12.2026): «Итого» в шапке скрыто как ненужное (вместе с тарифом).
+                         grandTotal() не трогали, вернуть можно снятием комментария.
                     <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider leading-none">Итого</p>
                     <p class="text-lg font-bold text-slate-900 leading-tight" x-text="fmt(grandTotal())"></p>
+                    --}}
                     <p x-show="updatedAt" class="text-[11px] text-slate-400 leading-tight" x-text="'сохранено ' + updatedAt"></p>
                 </div>
                 <a href="/clients/{{ $client->id }}/estimate/pdf" target="_blank"

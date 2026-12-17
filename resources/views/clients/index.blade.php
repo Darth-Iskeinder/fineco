@@ -672,9 +672,11 @@
                         <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             СНО
                         </th>
+                        {{-- НА УДАЛЕНИЕ (17.12.2026): колонка тарифа скрыта, возвращать вместе с <th>/<td> парой.
                         <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             Тарифный план
                         </th>
+                        --}}
                         <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             <button type="button" @click="toggleSort('responsible')"
                                     class="group inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700 transition-colors select-none">
@@ -741,9 +743,11 @@
                             <td class="px-6 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-600" x-text="client.tax_system_name"></div>
                             </td>
+                            {{-- НА УДАЛЕНИЕ (17.12.2026): колонка тарифа скрыта, возвращать вместе с <th>/<td> парой.
                             <td class="px-6 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-600" x-text="client.tariff_name"></div>
                             </td>
+                            --}}
                             <td class="px-6 py-4">
                                 <div class="text-sm text-slate-600 max-w-[200px] truncate" x-text="client.responsible_name" :title="client.responsible_name"></div>
                             </td>
@@ -918,6 +922,9 @@
                                 </select>
                             </div>
 
+                            {{-- НА УДАЛЕНИЕ (17.12.2026): выбор тарифа при создании клиента скрыт, возможно уберём совсем.
+                                 Поле необязательное, без него клиент создаётся с пустым тарифом.
+                                 В окне редактирования поле оставлено: там без него при сохранении стёрся бы уже выбранный тариф.
                             <div>
                                 <label for="create_tariff_id" class="block text-sm font-medium text-slate-700 mb-2">Тарифный план</label>
                                 <select name="tariff_id" id="create_tariff_id" class="block w-full px-4 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500/50 focus:bg-white transition-all duration-200">
@@ -927,6 +934,7 @@
                                     </template>
                                 </select>
                             </div>
+                            --}}
 
                             <div class="sm:col-span-2">
                                 <label for="create_responsible" class="block text-sm font-medium text-slate-700 mb-2">Ответственное лицо</label>
@@ -1068,6 +1076,10 @@
                                 </select>
                             </div>
 
+                            {{-- НА УДАЛЕНИЕ (17.12.2026): выбор тарифа скрыт, пока не решили, нужен ли он вообще.
+                                 Скрытое поле ниже обязательно: форма уходит целиком (FormData), и без tariff_id
+                                 сервер записал бы null и стёр клиенту тариф. Вернуть выбор = снять комментарий
+                                 и удалить скрытое поле.
                             <div>
                                 <label for="edit_tariff_id" class="block text-sm font-medium text-slate-700 mb-2">Тарифный план</label>
                                 <select name="tariff_id" id="edit_tariff_id" x-model="editClient.tariff_id" class="block w-full px-4 py-2.5 border border-slate-200 rounded-xl bg-slate-50/50 text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500/50 focus:bg-white transition-all duration-200">
@@ -1077,6 +1089,8 @@
                                     </template>
                                 </select>
                             </div>
+                            --}}
+                            <input type="hidden" name="tariff_id" :value="editClient?.tariff_id ?? ''">
 
                             <div class="sm:col-span-2">
                                 <label for="edit_responsible" class="block text-sm font-medium text-slate-700 mb-2">Ответственное лицо</label>

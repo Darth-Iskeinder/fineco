@@ -40,7 +40,7 @@
                            class="block w-full px-4 py-3 border border-slate-200 rounded-xl shadow-sm text-slate-900 placeholder-slate-400
                                   focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all duration-200
                                   @error('company_name') border-red-300 focus:ring-red-500/20 focus:border-red-500 @enderror"
-                           placeholder="ОсОО «Ромашка»">
+                           placeholder="Тулпар Консалт">
                     <p class="mt-1.5 text-xs text-slate-400">Ваша бухгалтерская фирма, а не обслуживаемая компания</p>
                     @error('company_name')
                         <p class="mt-2 text-sm text-red-600">{{ $message }}</p>

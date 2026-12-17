@@ -139,21 +139,24 @@
                         <span class="text-slate-400">СНО</span>
                         <span class="text-slate-600 font-medium truncate" x-text="client.tax_system_name"></span>
                     </div>
+                    {{-- НА УДАЛЕНИЕ (17.12.2026): тариф на карточке скрыт, как в карточке клиента.
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-slate-400">Тариф</span>
                         <span class="text-slate-600 font-medium truncate" x-text="client.tariff_name"></span>
                     </div>
+                    --}}
                     <div class="flex items-center justify-between gap-2">
                         <span class="text-slate-400">Ответственный</span>
                         <span class="text-slate-600 font-medium truncate" x-text="client.responsible" :title="client.responsible"></span>
                     </div>
                 </div>
 
-                <!-- Сумма сметы -->
-                <div class="mt-auto pt-3 border-t border-slate-100 flex items-baseline justify-between">
+                {{-- НА УДАЛЕНИЕ (17.12.2026): сумма сметы на карточке скрыта, как «Итого» в самой смете.
+                                <div class="mt-auto pt-3 border-t border-slate-100 flex items-baseline justify-between">
                     <span class="text-xs text-slate-400">Сумма сметы</span>
                     <span class="text-base font-bold text-slate-800" x-text="formatTotal(client.total)"></span>
                 </div>
+                --}}
             </div>
         </template>
     </div>
