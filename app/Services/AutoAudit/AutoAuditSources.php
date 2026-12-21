@@ -370,14 +370,18 @@ class AutoAuditSources
             'tax'   => ['f161' => fn () => $this->form161->income($path)],
             'f161'  => ['tax' => fn () => $this->taxReport->taxableBase($path)],
             'osv'   => ['esf' => fn () => $this->esfRegistry->sales($path)],
-            // Отчёт по ЕН и форма 161 бывают только в PDF: выгрузку Excel им не отдаём,
-            // разбор PDF по ней только потратил бы время и упал.
-            'esf'   => ['osv' => fn () => $this->balanceSheet->turnover($path, '6110')] + (
-                strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'pdf' ? [
-                    'tax'  => fn () => $this->taxReport->taxableBase($path),
-                    'f161' => fn () => $this->form161->income($path),
-                ] : []
-            ),
+            // Каждой читалке только её форматы. Отчёт по ЕН и форма 161 бывают только в PDF,
+            // ведомость в Excel или PDF. Иначе разбор зря тратит время: XML-выгрузку ЭСФ
+            // (Тайтакеев, 21.12.2026) читалка таблиц открывала как HTML и сыпала предупреждениями.
+            'esf'   => array_intersect_key([
+                'osv'  => fn () => $this->balanceSheet->turnover($path, '6110'),
+                'tax'  => fn () => $this->taxReport->taxableBase($path),
+                'f161' => fn () => $this->form161->income($path),
+            ], match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+                'pdf'         => ['osv' => true, 'tax' => true, 'f161' => true],
+                'xls', 'xlsx' => ['osv' => true],
+                default       => [],
+            }),
             default => [],
         };
 
