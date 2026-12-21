@@ -96,7 +96,7 @@ class AutoAuditWatch
             $total     = ['clients' => 0, 'clients_needed' => 0, 'checks' => 0, 'checks_by_client' => 0, 'checks_by_month' => 0, 'alarms' => 0, 'alarms_by_month' => 0];
             $written   = [];
 
-            $clients = Client::get(['id', 'inn', 'accounting_method', ...array_values(Client::SERVICE_SCOPE_COLUMNS)]);
+            $clients = Client::get(['id', 'inn', 'accounting_method', 'tax_system_id', ...array_values(Client::SERVICE_SCOPE_COLUMNS)]);
 
             foreach ($clients as $client) {
                 $parts = ['client' => $this->clientHash($client)] + $common;
@@ -386,6 +386,8 @@ class AutoAuditWatch
             preg_replace('/\D+/', '', (string) $client->inn),
             $client->accounting_method,
             $client->serviceTypeKeys(),
+            // Режим налогообложения решает, идёт ли №13 (tax_systems у правила).
+            $client->tax_system_id,
         ]));
     }
 

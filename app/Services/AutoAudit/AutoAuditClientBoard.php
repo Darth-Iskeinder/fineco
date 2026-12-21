@@ -470,7 +470,7 @@ class AutoAuditClientBoard
     /** «есть только ОСВ», «есть только форма 161», «файлов нет». */
     private function onlySide(array $tasks): string
     {
-        $names  = ['osv' => 'ОСВ', 'tax' => 'отчёт по ЕН', 'f161' => 'форма 161'];
+        $names  = ['osv' => 'ОСВ', 'tax' => 'отчёт по ЕН', 'f161' => 'форма 161', 'esf' => 'реестр ЭСФ'];
         $labels = array_map(
             fn (string $side) => $names[$side] ?? $side,
             array_unique(array_filter(array_column(array_filter($tasks, fn (array $t) => $t['hasFile']), 'side'))),

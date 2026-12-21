@@ -33,12 +33,16 @@ class AutoAuditSources
      * probe:    чем проверить, что файл вообще нужная форма. Форму и период читалка
      *           проверяет до того, как искать число, поэтому годится любое поле;
      * has_inn:  есть ли в шапке формы ИНН организации. У ведомости его нет по природе, и без
-     *           этого признака требование «сверь ИНН» выключило бы автоаудит целиком.
+     *           этого признака требование «сверь ИНН» выключило бы автоаудит целиком. У
+     *           реестра ЭСФ тоже нет: там ИНН покупателей, а не самого клиента;
+     * name:     как назвать документ, когда в задаче лежит он, а нужен другой;
+     * quarterly: бывает ли документ за квартал. Квартальный сверяется с суммой трёх ведомостей.
      */
     public const SIDES = [
-        'osv'  => ['ref' => AutoAuditRunner::REF_BALANCE_SHEET, 'label' => 'ОСВ',         'genitive' => 'оборотно-сальдовой ведомости', 'probe' => '3210',  'has_inn' => false],
-        'tax'  => ['ref' => AutoAuditRunner::REF_TAX_REPORT,    'label' => 'Отчёт по ЕН', 'genitive' => 'отчёта по единому налогу',     'probe' => 'base',  'has_inn' => true],
-        'f161' => ['ref' => AutoAuditRunner::REF_FORM_161,      'label' => 'Форма 161',   'genitive' => 'формы 161',                    'probe' => 'income', 'has_inn' => true],
+        'osv'  => ['ref' => AutoAuditRunner::REF_BALANCE_SHEET, 'label' => 'ОСВ',         'genitive' => 'оборотно-сальдовой ведомости', 'probe' => '3210',   'has_inn' => false, 'name' => 'оборотно-сальдовая ведомость', 'quarterly' => false],
+        'tax'  => ['ref' => AutoAuditRunner::REF_TAX_REPORT,    'label' => 'Отчёт по ЕН', 'genitive' => 'отчёта по единому налогу',     'probe' => 'base',   'has_inn' => true,  'name' => 'отчёт по единому налогу',      'quarterly' => true],
+        'f161' => ['ref' => AutoAuditRunner::REF_FORM_161,      'label' => 'Форма 161',   'genitive' => 'формы 161',                    'probe' => 'income', 'has_inn' => true,  'name' => 'форма 161',                    'quarterly' => false],
+        'esf'  => ['ref' => AutoAuditRunner::REF_ESF_REGISTRY,  'label' => 'Реестр ЭСФ',  'genitive' => 'реестра ЭСФ',                  'probe' => 'sales',  'has_inn' => false, 'name' => 'реестр ЭСФ',                   'quarterly' => true],
     ];
 
     /** Начало причины «документ чужой». Собираем и узнаём её в одном месте, чтобы не разошлись. */
@@ -57,6 +61,7 @@ class AutoAuditSources
         private readonly BalanceSheetReader $balanceSheet,
         private readonly SingleTaxReportReader $taxReport,
         private readonly Form161Reader $form161,
+        private readonly EsfRegistryReader $esfRegistry,
     ) {}
 
     /** Забыть прочитанное: файлы могли поменяться с прошлого прогона. */
@@ -202,7 +207,36 @@ class AutoAuditSources
      */
     public function read(Client $client, string $side, string $field, BuhTaskDocument $document): DocumentValue
     {
-        return $this->cache["{$side}:{$field}:{$document->id}"] ??= $this->checkInn($client, $side, $this->readFile($side, $field, $document));
+        return $this->cache["{$side}:{$field}:{$document->id}"] ??= $this->checkInn(
+            $client,
+            $side,
+            $this->withTaskPeriod($this->readFile($side, $field, $document), $document),
+        );
+    }
+
+    /**
+     * Пустой реестр ЭСФ (продаж ноль) прочитан, а дат поставки в нём нет, и месяц из файла не
+     * узнать. Берём его по задаче, как у задачи без файла: работу за июль делают в августе.
+     * Без периода нулевой реестр не встал бы в пару, и «продаж нет, а в учёте выручка»
+     * прошло бы мимо.
+     */
+    private function withTaskPeriod(DocumentValue $value, BuhTaskDocument $document): DocumentValue
+    {
+        if (!$value->isFound() || $value->period !== null) {
+            return $value;
+        }
+
+        $log = $document->documentable;
+
+        if (!$log instanceof BuhTaskLog) {
+            return $value;
+        }
+
+        return DocumentValue::found(
+            (float) $value->value,
+            $value->trace + ['период' => 'по месяцу задачи: в реестре нет продаж и дат'],
+            self::periodOfTask($log),
+        );
     }
 
     /**
@@ -309,6 +343,7 @@ class AutoAuditSources
                 'osv'  => $this->balanceSheet->turnover($path, $field, 'credit'),
                 'tax'  => $field === 'tax' ? $this->taxReport->totalTax($path) : $this->taxReport->taxableBase($path),
                 'f161' => $this->form161->read($path, $field),
+                'esf'  => $this->esfRegistry->sales($path),
             };
         } catch (Throwable $e) {
             // Один кривой файл не должен ронять проверку всей фирмы.
@@ -323,28 +358,47 @@ class AutoAuditSources
      *
      * КЛВ, 13.10.2026: нулевая форма 161 лежала в задаче по ЕН у Гринстона и Мейды, отчёт по
      * ЕН в задаче на 161 у Сахно. Читалка своей формы писала «не нашли итоговую строку», и
-     * бухгалтер искал беду в отчёте, а не в том, куда его положил.
+     * бухгалтер искал беду в отчёте, а не в том, куда его положил. Так же реестр ЭСФ и ОСВ:
+     * обе выгрузки в Excel, их легко приложить не к той задаче.
      *
      * Период чужой формы наружу не отдаём: форма 161 за сентябрь в задаче по ЕН за сентябрь
      * иначе сошла бы за отчёт нужного периода. Только называем её в причине.
      */
     private function otherForm(string $side, string $path): ?DocumentValue
     {
-        try {
-            [$value, $name, $needed] = match ($side) {
-                'tax'   => [$this->form161->income($path), 'форма 161', 'отчёт по единому налогу'],
-                'f161'  => [$this->taxReport->taxableBase($path), 'отчёт по единому налогу', 'форма 161'],
-                default => [null, null, null],
-            };
-        } catch (Throwable) {
-            return null;
+        $candidates = match ($side) {
+            'tax'   => ['f161' => fn () => $this->form161->income($path)],
+            'f161'  => ['tax' => fn () => $this->taxReport->taxableBase($path)],
+            'osv'   => ['esf' => fn () => $this->esfRegistry->sales($path)],
+            // Отчёт по ЕН и форма 161 бывают только в PDF: выгрузку Excel им не отдаём,
+            // разбор PDF по ней только потратил бы время и упал.
+            'esf'   => ['osv' => fn () => $this->balanceSheet->turnover($path, '6110')] + (
+                strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'pdf' ? [
+                    'tax'  => fn () => $this->taxReport->taxableBase($path),
+                    'f161' => fn () => $this->form161->income($path),
+                ] : []
+            ),
+            default => [],
+        };
+
+        foreach ($candidates as $other => $read) {
+            try {
+                $value = $read();
+            } catch (Throwable) {
+                continue;
+            }
+
+            if ($value->period !== null) {
+                return DocumentValue::wrongDocument(sprintf(
+                    'Это %s за %s, а не %s',
+                    self::SIDES[$other]['name'],
+                    $value->period->title(),
+                    self::SIDES[$side]['name'],
+                ));
+            }
         }
 
-        if ($value?->period === null) {
-            return null;
-        }
-
-        return DocumentValue::wrongDocument("Это {$name} за {$value->period->title()}, а не {$needed}");
+        return null;
     }
 
     /**

@@ -17,7 +17,7 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Автоаудит: ОСВ против отчёта по единому налогу и против формы 161.
+ * Автоаудит: ОСВ против отчёта по единому налогу, формы 161 и реестра ЭСФ.
  *
  * Правила зашиты здесь же, списком. Это сознательно топорно: цель увидеть на боевых
  * документах, совпадают числа или нет. Каталог правил, допуски и переключатели появятся
@@ -61,6 +61,7 @@ class AutoAuditRunner
     public const REF_TAX_REPORT    = 3;
     public const REF_FORM_161      = 7;
     public const REF_BALANCE_SHEET = 11;
+    public const REF_ESF_REGISTRY  = 13;
 
     /** Статус источника «задача закрыта без файла», см. AutoAuditSources::missingSource. */
     public const SOURCE_MISSING = 'missing';
@@ -90,6 +91,8 @@ class AutoAuditRunner
      *            вопросы про давно сданные месяцы. Так было с №2 29.09.2026: два вопроса из
      *            трёх пришли про июнь. Периоды берём из документа, квартал по первому месяцу.
      *            Старт фирмы (Tenant::autoAuditFrom) сдвигает его ещё позже, но не раньше.
+     * tax_systems: коды режимов налогообложения из карточки клиента, при которых проверка
+     *            идёт; нет ключа = любой режим. Клиент без режима такую проверку не проходит.
      *
      * Все проверки берут обороты, поэтому ведомости за квартал складываются. У будущих
      * проверок по сальдо так нельзя: там нужен последний месяц.
@@ -162,7 +165,27 @@ class AutoAuditRunner
             'method'    => null,
             'from'      => null,
         ],
+        // Строка 13 таблицы правил, 21.12.2026. Только кредит 6110, как в формуле таблицы:
+        // возвраты через дебет 6110 не вычитаем. Фирма может задать свои счета, например
+        // 6110 и 6111. Режимы УСН и ОСН (решил Искендер): реестр ЭСФ сверяют у них.
+        13 => [
+            'name'        => 'Продажи в реестре ЭСФ совпадают с выручкой в учёте',
+            'hint'        => 'ОСВ: 6110 выручка, оборот по кредиту ↔ Реестр ЭСФ (приложение 01): стоимость поставок без НДС, первые строки по «Количеству операций», авансы ДП не считаются',
+            'account'     => '6110',
+            'document'    => 'esf',
+            'field'       => 'sales',
+            'method'      => null,
+            'from'        => '2026-12',
+            'tax_systems' => self::TAX_SYSTEMS_USN_OSN,
+        ],
     ];
+
+    /**
+     * Коды режимов УСН и ОСН в справочнике режимов (tax_systems.code). Справочник общий для
+     * всех фирм. Коды сверены с боем 21.12.2026: «УСН ЕН» usn_en, «ОСН» osno. ПКИ, ПВТ,
+     * Патент и СЭЗ сюда не входят.
+     */
+    public const TAX_SYSTEMS_USN_OSN = ['usn_en', 'osno'];
 
     /**
      * Допуск на округление, в сомах. Разница до него включительно считается совпадением.
@@ -339,7 +362,7 @@ class AutoAuditRunner
 
         $rows = [];
 
-        foreach (Client::orderBy('name')->get() as $client) {
+        foreach (Client::with('taxSystem:id,code')->orderBy('name')->get() as $client) {
             array_push($rows, ...$this->checkClient($client, $services, $rules));
         }
 
@@ -381,8 +404,14 @@ class AutoAuditRunner
 
         $rules = array_filter(
             $rules,
-            fn (array $rule) => $rule['method'] === null || $client->accounting_method === $rule['method'],
+            fn (array $rule) => ($rule['method'] === null || $client->accounting_method === $rule['method'])
+                && (!isset($rule['tax_systems']) || in_array($client->taxSystem?->code, $rule['tax_systems'], true)),
         );
+
+        // Ни одна проверка клиенту не подходит: читать его документы незачем.
+        if (!$rules) {
+            return [];
+        }
 
         // Ведомость нужна всем проверкам, вторые документы только своим.
         $documents = [];
@@ -710,7 +739,7 @@ class AutoAuditRunner
                         $log->year,
                         implode(', ', $mismatches),
                         $this->expectedMonth($log)->title(),
-                        $side === 'tax' ? ' или за квартал' : '',
+                        AutoAuditSources::SIDES[$side]['quarterly'] ? ' или за квартал' : '',
                     ),
                 ],
                 in_array(DocumentValue::SCAN, $statuses, true) => [
@@ -776,8 +805,8 @@ class AutoAuditRunner
     /**
      * За какой период файл, если не за тот, что нужен по задаче, иначе null.
      *
-     * Месячный документ должен быть ровно за месяц перед задачей. Квартальный отчёт по ЕН
-     * сдают не всегда сразу: годится квартал, который кончился в одном из трёх месяцев перед
+     * Месячный документ должен быть ровно за месяц перед задачей. Квартальный (отчёт по ЕН,
+     * реестр ЭСФ) сдают не всегда сразу: годится квартал, который кончился в одном из трёх месяцев перед
      * задачей. Всё остальное не тот период: ОСВ за август 2025 в задаче 2026 года (Дипмаркет,
      * 09.10.2026), ОСВ за год, ОСВ с 1 по 15 число. Файл без периода сюда не попадает, о нём
      * говорят другие исходы.
@@ -792,7 +821,7 @@ class AutoAuditRunner
         }
 
         $months  = count($period->months());
-        $quarter = $side === 'tax'
+        $quarter = AutoAuditSources::SIDES[$side]['quarterly']
             && $months === 3
             && $period->from->day === 1
             && $period->to->isSameDay($period->to->endOfMonth())
