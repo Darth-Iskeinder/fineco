@@ -2,6 +2,8 @@
 
 namespace App\Services\AutoAudit;
 
+use Carbon\CarbonImmutable;
+
 /**
  * Результат чтения одного показателя из документа.
  *
@@ -77,6 +79,44 @@ class DocumentValue
     public static function uncertain(string $reason, array $trace = [], ?DocumentPeriod $period = null, ?string $inn = null): self
     {
         return new self(null, self::UNCERTAIN, $reason, $trace, $period, $inn);
+    }
+
+    /**
+     * Всё, что в значении есть, простыми типами: так его хранит FileReadCache.
+     * Поле добавили в класс: добавьте и сюда, иначе запомненный разбор его потеряет.
+     * Потерю поймает проверка при записи: восстановленное сравнивается с исходным.
+     */
+    public function toArray(): array
+    {
+        return [
+            'value'  => $this->value,
+            'status' => $this->status,
+            'reason' => $this->reason,
+            'trace'  => $this->trace,
+            'period' => $this->period ? [
+                'from'       => $this->period->from->format('Y-m-d H:i:s'),
+                'to'         => $this->period->to->format('Y-m-d H:i:s'),
+                'printed_to' => $this->period->printedTo?->format('Y-m-d H:i:s'),
+            ] : null,
+            'inn'    => $this->inn,
+            'parts'  => $this->parts,
+        ];
+    }
+
+    public static function fromArray(array $data): self
+    {
+        $date   = fn (?string $value) => $value === null ? null : CarbonImmutable::createFromFormat('Y-m-d H:i:s', $value);
+        $period = $data['period'] ?? null;
+
+        return new self(
+            $data['value'],
+            $data['status'],
+            $data['reason'],
+            $data['trace'],
+            $period ? new DocumentPeriod($date($period['from']), $date($period['to']), $date($period['printed_to'])) : null,
+            $data['inn'],
+            $data['parts'],
+        );
     }
 
     public function isFound(): bool

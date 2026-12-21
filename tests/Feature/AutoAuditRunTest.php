@@ -2535,7 +2535,7 @@ class AutoAuditRunTest extends TestCase
         $runner = new class extends AutoAuditRunner {
             public function __construct() {}
 
-            public function run(string $trigger = 'command'): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
             {
                 throw new \RuntimeException('разметка потерялась');
             }
@@ -2567,7 +2567,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct() {}
 
-            public function run(string $trigger = 'command'): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
             {
                 $this->calls++;
 
@@ -2601,7 +2601,7 @@ class AutoAuditRunTest extends TestCase
         $runner = new class extends AutoAuditRunner {
             public function __construct() {}
 
-            public function run(string $trigger = 'command'): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
             {
                 throw new \RuntimeException('упал');
             }
@@ -2627,7 +2627,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct(private string $key) {}
 
-            public function run(string $trigger = 'command'): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
             {
                 $this->seen = Cache::get($this->key)['status'] ?? null;
 
@@ -2658,7 +2658,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct() {}
 
-            public function run(string $trigger = 'command'): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
             {
                 $this->calls++;
 

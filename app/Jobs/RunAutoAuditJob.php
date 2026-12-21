@@ -65,10 +65,11 @@ class RunAutoAuditJob
      * Замок берёт тот, кто действительно начинает работу. Кнопки больше нет, но замок
      * остался: две команды из двух терминалов так же дали бы два прогона сразу.
      *
+     * @param bool $verifyFileReads разобрать все файлы заново и сверить с запомненным (ночь на воскресенье)
      * @return array<string, int>|null счётчики исходов, или null, если прогон уже идёт
      * @throws Throwable то, что бросил сам прогон: состояние и журнал сбоев уже записаны
      */
-    public static function perform(int $tenantId, AutoAuditRunner $runner, string $trigger = AutoAuditWatchRun::COMMAND): ?array
+    public static function perform(int $tenantId, AutoAuditRunner $runner, string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false): ?array
     {
         $lock = Cache::lock(self::lockKey($tenantId), self::LOCK_SECONDS);
 
@@ -82,7 +83,7 @@ class RunAutoAuditJob
         try {
             self::markRunning($tenantId);
 
-            $counts = TenantContext::for($tenantId, fn () => $runner->run($trigger));
+            $counts = TenantContext::for($tenantId, fn () => $runner->run($trigger, $verifyFileReads));
 
             Cache::put($key, [
                 'status'      => self::DONE,

@@ -37,7 +37,8 @@ class RunAutoAudit extends Command
     protected $signature = 'autoaudit:run
         {--tenant= : Фирма (id)}
         {--all : Все фирмы ночного прогона по очереди (autoaudit:access --nightly-on)}
-        {--dry-run : Посчитать и показать, что изменится, ничего не записывая}';
+        {--dry-run : Посчитать и показать, что изменится, ничего не записывая}
+        {--verify-cache : Разобрать каждый файл заново и сравнить с запомненным разбором, ничего не записывая}';
 
     protected $description = 'Прогнать автоаудит по фирме или по всем фирмам ночного прогона и записать результат';
 
@@ -96,11 +97,19 @@ class RunAutoAudit extends Command
 
         $failed = [];
 
+        // Ночь на воскресенье по Бишкеку: файлы разбираются заново и сверяются с запомненным
+        // (FileReadCache). Прогон дольше обычного, но расхождение не проживёт больше недели.
+        $verify = now()->setTimezone(config('app.display_timezone'))->isSunday();
+
+        if ($verify) {
+            $this->line('Воскресенье: все файлы разбираются заново и сверяются с запомненным разбором');
+        }
+
         foreach ($tenants as $tenant) {
             $this->line('');
             $this->line("== Фирма {$tenant->id} «{$tenant->name}», " . now()->format('d.m.Y H:i:s'));
 
-            if (!$this->runTenant($tenant->id, $runner)) {
+            if (!$this->runTenant($tenant->id, $runner, $verify)) {
                 $failed[] = $tenant->id;
             }
         }
@@ -119,9 +128,23 @@ class RunAutoAudit extends Command
     }
 
     /** Прогон одной фирмы с выводом. Общий для --tenant и --all. */
-    private function runTenant(int $tenant, AutoAuditRunner $runner): bool
+    private function runTenant(int $tenant, AutoAuditRunner $runner, bool $verifyFileReads = false): bool
     {
         $started = microtime(true);
+
+        if ($this->option('verify-cache')) {
+            try {
+                $this->verifyCache($tenant, $runner);
+            } catch (Throwable $e) {
+                $this->error('Сверка не прошла: ' . $e->getMessage());
+
+                return false;
+            }
+
+            $this->line(sprintf('Заняло %.1f с', microtime(true) - $started));
+
+            return true;
+        }
 
         if ($this->option('dry-run')) {
             try {
@@ -140,7 +163,7 @@ class RunAutoAudit extends Command
 
         try {
             // --all ставит ночной крон, так его прогоны и видно в журнале наблюдения.
-            $counts = RunAutoAuditJob::perform($tenant, $runner, $this->option('all') ? AutoAuditWatchRun::NIGHT : AutoAuditWatchRun::COMMAND);
+            $counts = RunAutoAuditJob::perform($tenant, $runner, $this->option('all') ? AutoAuditWatchRun::NIGHT : AutoAuditWatchRun::COMMAND, $verifyFileReads);
         } catch (Throwable $e) {
             // Состояние «упала» и журнал сбоев perform уже записал, здесь только сказать.
             $this->error('Проверка не прошла: ' . $e->getMessage());
@@ -171,9 +194,40 @@ class RunAutoAudit extends Command
             'Находки: открыто %d, закрыто %d, всего открытых %d',
             $findings['opened'] ?? 0, $findings['closed'] ?? 0, $findings['open'] ?? 0,
         ));
+
+        if ($verified = $runner->fileReadsVerified()) {
+            $this->line(sprintf(
+                'Сверка запомненных разборов: совпало %d, не было в таблице %d, расхождений %d%s',
+                $verified['same'], $verified['absent'], count($verified['differ']),
+                $verified['differ'] ? ' (в журнале сбоев, записи удалены)' : '',
+            ));
+        }
+
         $this->line(sprintf('Заняло %.1f с', microtime(true) - $started));
 
         return true;
+    }
+
+    /**
+     * Сверка запомненных разборов файлов с разбором заново (FileReadCache). Ничего не пишет.
+     * После выкатки запоминания: первая ночь заполняет таблицу, утром эта сверка должна
+     * дать «расхождений 0».
+     */
+    private function verifyCache(int $tenant, AutoAuditRunner $runner): void
+    {
+        $result = TenantContext::for($tenant, fn () => $runner->verifyFileReads());
+
+        $this->line(sprintf(
+            'Сверка запомненных разборов, ничего не записано. Совпало %d, не было в таблице %d, расхождений %d',
+            $result['same'], $result['absent'], count($result['differ']),
+        ));
+
+        foreach ($result['differ'] as $differ) {
+            $this->line('');
+            $this->line('! ' . $differ['label']);
+            $this->line('  в таблице: ' . $differ['cached']);
+            $this->line('  заново:    ' . $differ['fresh']);
+        }
     }
 
     /**

@@ -57,6 +57,12 @@ class EsfRegistryReader
     private array $registries = [];
 
     /** Сумма продаж без НДС за период реестра. */
+    /** Забыть разобранное: между прогонами и фирмами память не копится (21.12.2026). */
+    public function reset(): void
+    {
+        $this->registries = [];
+    }
+
     public function sales(string $path): DocumentValue
     {
         return $this->registries[$path] ??= $this->parse($path);

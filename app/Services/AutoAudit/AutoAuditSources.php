@@ -20,7 +20,7 @@ use Throwable;
  * сверка менялись отдельно. Сверку (пары, филиалы, вердикт) ведёт AutoAuditRunner.
  *
  * Один экземпляр на прогон: разбор файла запоминается, чтобы читать файл один раз на
- * каждое число. reset() в начале прогона.
+ * каждое число. reset() в начале прогона. Между прогонами разбор хранит FileReadCache.
  */
 class AutoAuditSources
 {
@@ -62,12 +62,29 @@ class AutoAuditSources
         private readonly SingleTaxReportReader $taxReport,
         private readonly Form161Reader $form161,
         private readonly EsfRegistryReader $esfRegistry,
+        private readonly FileReadCache $fileReads,
     ) {}
 
-    /** Забыть прочитанное: файлы могли поменяться с прошлого прогона. */
-    public function reset(): void
+    /**
+     * Забыть прочитанное: файлы могли поменяться с прошлого прогона. Читалки тоже забывают
+     * свои разборы, иначе ночь по всем фирмам копила бы в памяти файлы каждой.
+     *
+     * @param bool $persist запоминать новые разборы файлов (пробный прогон не запоминает)
+     * @param bool $verify  разбирать каждый файл заново и сравнивать с запомненным
+     */
+    public function reset(bool $persist = true, bool $verify = false): void
     {
         $this->cache = [];
+        $this->balanceSheet->reset();
+        $this->form161->reset();
+        $this->esfRegistry->reset();
+        $this->fileReads->reset($persist, $verify);
+    }
+
+    /** Запомненные разборы файлов: итог сверки и чистка старых версий. */
+    public function fileReads(): FileReadCache
+    {
+        return $this->fileReads;
     }
 
     /**
@@ -338,6 +355,17 @@ class AutoAuditSources
             return DocumentValue::scan('Это картинка, а не PDF или Excel');
         }
 
+        return $this->fileReads->remember($side, $field, $path, "«{$document->name}» #{$document->id}", fn () => $this->parseFile($side, $field, $path));
+    }
+
+    /**
+     * Разбор файла читалкой. Зависит только от файла, стороны и поля, поэтому его можно
+     * запомнить (FileReadCache).
+     *
+     * @return array{0: DocumentValue, 1: bool} разбор и можно ли его запомнить
+     */
+    private function parseFile(string $side, string $field, string $path): array
+    {
         try {
             $value = match ($side) {
                 'osv'  => $this->balanceSheet->turnover($path, $field, 'credit'),
@@ -347,10 +375,16 @@ class AutoAuditSources
             };
         } catch (Throwable $e) {
             // Один кривой файл не должен ронять проверку всей фирмы.
-            return DocumentValue::unreadable(class_basename($e) . ': ' . $e->getMessage());
+            return [DocumentValue::unreadable(class_basename($e) . ': ' . $e->getMessage()), false];
         }
 
-        return $value->status === DocumentValue::WRONG_DOC ? ($this->otherForm($side, $path) ?? $value) : $value;
+        if ($value->status !== DocumentValue::WRONG_DOC) {
+            return [$value, true];
+        }
+
+        [$other, $certain] = $this->otherForm($side, $path);
+
+        return [$other ?? $value, $certain];
     }
 
     /**
@@ -364,7 +398,11 @@ class AutoAuditSources
      * Период чужой формы наружу не отдаём: форма 161 за сентябрь в задаче по ЕН за сентябрь
      * иначе сошла бы за отчёт нужного периода. Только называем её в причине.
      */
-    private function otherForm(string $side, string $path): ?DocumentValue
+    /**
+     * @return array{0: ?DocumentValue, 1: bool} чужая форма и уверены ли мы в ответе: если
+     *     какая-то читалка упала или файл ей не открылся, это мог быть и случайный сбой
+     */
+    private function otherForm(string $side, string $path): array
     {
         $candidates = match ($side) {
             'tax'   => ['f161' => fn () => $this->form161->income($path)],
@@ -385,24 +423,30 @@ class AutoAuditSources
             default => [],
         };
 
+        $certain = true;
+
         foreach ($candidates as $other => $read) {
             try {
                 $value = $read();
             } catch (Throwable) {
+                $certain = false;
+
                 continue;
             }
 
             if ($value->period !== null) {
-                return DocumentValue::wrongDocument(sprintf(
+                return [DocumentValue::wrongDocument(sprintf(
                     'Это %s за %s, а не %s',
                     self::SIDES[$other]['name'],
                     $value->period->title(),
                     self::SIDES[$side]['name'],
-                ));
+                )), true];
             }
+
+            $certain = $certain && $value->status !== DocumentValue::UNREADABLE;
         }
 
-        return null;
+        return [null, $certain];
     }
 
     /**

@@ -234,6 +234,9 @@ class AutoAuditRunner
     /** Что прогон сделал с находками, см. AutoAuditStore::syncFindings. */
     private array $findingChanges = [];
 
+    /** Итог еженедельной сверки запомненных разборов, см. run(). */
+    private ?array $fileReadsVerified = null;
+
     public function __construct(
         private readonly AutoAuditSources $sources,
         private readonly AutoAuditStore $store,
@@ -243,13 +246,16 @@ class AutoAuditRunner
     /**
      * Прогнать проверку по текущей фирме и записать результат.
      *
-     * @param string $trigger кто запустил, для журнала наблюдения: ночь или команда
+     * @param string $trigger         кто запустил, для журнала наблюдения: ночь или команда
+     * @param bool   $verifyFileReads разобрать все файлы заново, без запомненного, и сверить
+     *                                с ним (раз в неделю). Строки считаются по свежему разбору
      * @return array<string, int> сколько строк с каким исходом
      */
-    public function run(string $trigger = AutoAuditWatchRun::COMMAND): array
+    public function run(string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false): array
     {
         $started = microtime(true);
-        $rows    = $this->collect();
+        $this->fileReadsVerified = null;
+        $rows    = $this->collect(verify: $verifyFileReads);
         $before  = AutoAuditResult::current()->get();
 
         // Одна транзакция на весь прогон: либо записалось всё, либо ничего, и половинчатой
@@ -262,6 +268,16 @@ class AutoAuditRunner
         });
 
         $this->watch($rows, $before, $trigger, $started);
+
+        try {
+            $this->sources->fileReads()->prune();
+
+            if ($verifyFileReads) {
+                $this->reportFileReadDifferences();
+            }
+        } catch (Throwable $e) {
+            report($e);
+        }
 
         return collect($rows)->countBy('outcome')->all();
     }
@@ -280,6 +296,43 @@ class AutoAuditRunner
     }
 
     /**
+     * Итог еженедельной сверки запомненных разборов, или null, если сверки в прогоне не было.
+     *
+     * @return array{same: int, absent: int, differ: array}|null
+     */
+    public function fileReadsVerified(): ?array
+    {
+        return $this->fileReadsVerified;
+    }
+
+    /**
+     * Запомненный разбор разошёлся с разбором заново: так быть не должно. Сообщаем в журнал
+     * сбоев и удаляем неверные записи, чтобы ночи не брали их дальше. Строки этого прогона
+     * посчитаны по свежему разбору и верны.
+     */
+    private function reportFileReadDifferences(): void
+    {
+        $fileReads = $this->sources->fileReads();
+        $this->fileReadsVerified = $fileReads->verified();
+        $differ    = $this->fileReadsVerified['differ'];
+
+        if (!$differ) {
+            return;
+        }
+
+        $fileReads->forgetDiffering();
+
+        report(new RuntimeException(sprintf(
+            'Автоаудит, фирма %d: запомненный разбор разошёлся с разбором заново у %d файлов. Первый: %s, в таблице «%s», заново «%s». Записи удалены. Если повторится, выключить AUTO_AUDIT_FILE_CACHE',
+            TenantContext::id(),
+            count($differ),
+            $differ[0]['label'],
+            $differ[0]['cached'],
+            $differ[0]['fresh'],
+        )));
+    }
+
+    /**
      * Пробный прогон: посчитать всё как обычно и ничего не записать.
      *
      * Сверяет строки прогона с действующими по тем же ключу и вердикту, что store, и
@@ -295,7 +348,21 @@ class AutoAuditRunner
      */
     public function preview(): array
     {
-        return $this->store->preview($this->collect());
+        return $this->store->preview($this->collect(persist: false));
+    }
+
+    /**
+     * Сверка запомненных разборов: каждый файл разбирается заново и сравнивается с тем, что
+     * лежит в таблице. Ничего не пишет. Расхождений должно быть 0, иначе запоминание
+     * выключить (config app.auto_audit_file_cache) и разбираться.
+     *
+     * @return array{same: int, absent: int, differ: array<int, array{label: string, cached: string, fresh: string}>}
+     */
+    public function verifyFileReads(): array
+    {
+        $this->collect(persist: false, verify: true);
+
+        return $this->sources->fileReads()->verified();
     }
 
     /**
@@ -303,14 +370,14 @@ class AutoAuditRunner
      *
      * @return array<int, array>
      */
-    private function collect(): array
+    private function collect(bool $persist = true, bool $verify = false): array
     {
         // Без фирмы в контексте запись после сбора снесла бы результаты всех фирм разом.
         if (!TenantContext::has()) {
             throw new RuntimeException('Автоаудит запускается только внутри фирмы');
         }
 
-        $this->sources->reset();
+        $this->sources->reset($persist, $verify);
 
         $byRef    = Service::whereIn('reference_id', array_column(AutoAuditSources::SIDES, 'ref'))->get()->keyBy('reference_id');
         $services = [];   // сторона => БП этой фирмы

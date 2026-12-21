@@ -21,6 +21,9 @@
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
+        <!-- Поддельные читалки в тестах отвечают по пути, а файлы у всех одинаковые («x»):
+             запомненный разбор по содержимому их перепутал бы. Включают его свои тесты. -->
+        <env name="AUTO_AUDIT_FILE_CACHE" value="false"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
         <env name="DB_CONNECTION" value="sqlite"/>

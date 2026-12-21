@@ -79,6 +79,12 @@ class Form161Reader
     /** Разобранные формы: путь к файлу => разбор или отказ. */
     private array $forms = [];
 
+    /** Забыть разобранное: между прогонами и фирмами память не копится (21.12.2026). */
+    public function reset(): void
+    {
+        $this->forms = [];
+    }
+
     public function __construct(private readonly PdfTextLayer $pdf) {}
 
     /** Общая сумма начисленного дохода из итоговой строки. */
