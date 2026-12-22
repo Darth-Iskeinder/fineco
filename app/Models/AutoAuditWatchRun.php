@@ -16,7 +16,7 @@ class AutoAuditWatchRun extends Model
 
     protected $fillable = [
         'trigger', 'seconds', 'clients', 'clients_needed', 'checks', 'checks_by_client',
-        'checks_by_month', 'alarms', 'alarms_by_month', 'code_hash',
+        'checks_by_month', 'alarms', 'alarms_by_month', 'code_hash', 'skipped',
     ];
 
     public function clients(): HasMany

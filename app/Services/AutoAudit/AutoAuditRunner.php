@@ -50,11 +50,15 @@ use Throwable;
  * Прогон проверяет всех клиентов, но прошлое не стирает, а сравнивает с ним (AutoAuditStore).
  * Новая строка появляется, только когда итог стал другим, прежняя остаётся историей.
  *
- * Проверять только изменившихся клиентов сознательно не стали. Итог зависит от многого:
+ * Проверять только изменившихся клиентов долго не решались. Итог зависит от многого:
  * задачи, файлы, ИНН, метод учёта, смета, тип обслуживания. Забыть что-то одно значило бы
- * молча оставить на странице устаревший вердикт. Полный прогон на бою идёт 35 секунд.
- * С 08.10.2026 после прогона AutoAuditWatch записывает, кого можно было бы пропустить и
- * не ошибся бы снимок. Экономию включим, когда журнал неделями будет без тревог.
+ * молча оставить на странице устаревший вердикт. С 08.10.2026 после прогона AutoAuditWatch
+ * записывал, кого можно было бы пропустить и не ошибся бы снимок: 74 ночи без тревог.
+ *
+ * С 22.12.2026 (шаг 2) у фирмы с флагом autoaudit:access --skip-on прогон проверяет только
+ * тех, у кого снимок поменялся (AutoAuditWatch::plan), строки остальных не трогает. Ночь на
+ * воскресенье и --full проверяют всех: так тревога «снимок прежний, итог другой» видна не
+ * реже раза в неделю.
  */
 class AutoAuditRunner
 {
@@ -237,6 +241,9 @@ class AutoAuditRunner
     /** Итог еженедельной сверки запомненных разборов, см. run(). */
     private ?array $fileReadsVerified = null;
 
+    /** Сколько клиентов проверил прогон с пропуском, см. skipped(). */
+    private ?array $skipped = null;
+
     public function __construct(
         private readonly AutoAuditSources $sources,
         private readonly AutoAuditStore $store,
@@ -249,25 +256,32 @@ class AutoAuditRunner
      * @param string $trigger         кто запустил, для журнала наблюдения: ночь или команда
      * @param bool   $verifyFileReads разобрать все файлы заново, без запомненного, и сверить
      *                                с ним (раз в неделю). Строки считаются по свежему разбору
-     * @return array<string, int> сколько строк с каким исходом
+     * @param bool   $full            проверить всех, даже если фирма пропускает клиентов без
+     *                                изменений. Сверка разборов тоже проверяет всех
+     * @return array<string, int> сколько действующих строк с каким исходом
      */
-    public function run(string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false): array
+    public function run(string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false, bool $full = false): array
     {
+        $this->requireTenant();
+
         $started = microtime(true);
         $this->fileReadsVerified = null;
-        $rows    = $this->collect(verify: $verifyFileReads);
+        $plan    = $this->plan();
+        $only    = $plan && !$full && !$verifyFileReads && Tenant::find(TenantContext::id())?->autoAuditSkip() ? $plan['check'] : null;
+        $this->skipped = $only === null ? null : ['checked' => count($only), 'clients' => $plan['clients']];
+        $rows    = $this->collect(verify: $verifyFileReads, only: $only);
         $before  = AutoAuditResult::current()->get();
 
         // Одна транзакция на весь прогон: либо записалось всё, либо ничего, и половинчатой
         // страницы не бывает. Находки в той же: без неё строка и её находка могли бы разойтись.
-        $this->changes = DB::transaction(function () use ($rows) {
-            $changes = $this->store->store($rows);
+        $this->changes = DB::transaction(function () use ($rows, $only) {
+            $changes = $this->store->store($rows, $only);
             $this->findingChanges = $this->store->syncFindings();
 
             return $changes;
         });
 
-        $this->watch($rows, $before, $trigger, $started);
+        $this->watch($rows, $before, $trigger, $started, $plan, $only);
 
         try {
             $this->sources->fileReads()->prune();
@@ -279,17 +293,71 @@ class AutoAuditRunner
             report($e);
         }
 
-        return collect($rows)->countBy('outcome')->all();
+        // По всем действующим строкам, а не по строкам прогона: при пропуске прогон считал
+        // не всех. При полном прогоне это одно и то же.
+        return AutoAuditResult::current()
+            ->selectRaw('outcome, count(*) as total')
+            ->groupBy('outcome')
+            ->pluck('total', 'outcome')
+            ->map(fn ($n) => (int) $n)
+            ->all();
+    }
+
+    /**
+     * Кого проверять, до прогона. Не посчиталось: проверяем всех, а сбой в журнал сбоев.
+     * Ошибка здесь стоит только скорости, а не строк.
+     */
+    private function plan(): ?array
+    {
+        try {
+            return $this->watch->plan();
+        } catch (Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    /**
+     * Сколько клиентов проверил последний прогон, если он пропускал клиентов без изменений.
+     * null: проверял всех.
+     *
+     * @return array{checked: int, clients: int}|null
+     */
+    public function skipped(): ?array
+    {
+        return $this->skipped;
+    }
+
+    /**
+     * Сколько клиентов проверил бы прогон с пропуском, ничего не записывая.
+     *
+     * @return array{checked: int, clients: int}
+     */
+    public function skipPreview(): array
+    {
+        $this->requireTenant();
+        $plan = $this->watch->plan();
+
+        return ['checked' => count($plan['check']), 'clients' => $plan['clients']];
+    }
+
+    /** Без фирмы в контексте запись после сбора снесла бы результаты всех фирм разом. */
+    private function requireTenant(): void
+    {
+        if (!TenantContext::has()) {
+            throw new RuntimeException('Автоаудит запускается только внутри фирмы');
+        }
     }
 
     /**
      * Наблюдение пишем после сверок и отдельно от них. Упало: сбой в журнал сбоев, а
      * сверки уже записаны. Наблюдение не должно стоить прогону ни одной строки.
      */
-    private function watch(array $rows, $before, string $trigger, float $started): void
+    private function watch(array $rows, $before, string $trigger, float $started, ?array $plan, ?array $only): void
     {
         try {
-            $this->watch->record($rows, $before, $this->sources->documentReads(), $trigger, microtime(true) - $started);
+            $this->watch->record($rows, $before, $this->sources->documentReads(), $trigger, microtime(true) - $started, $plan, $only);
         } catch (Throwable $e) {
             report($e);
         }
@@ -368,14 +436,12 @@ class AutoAuditRunner
     /**
      * Строки прогона по текущей фирме, без записи.
      *
+     * @param int[]|null $only только эти клиенты; null: все
      * @return array<int, array>
      */
-    private function collect(bool $persist = true, bool $verify = false): array
+    private function collect(bool $persist = true, bool $verify = false, ?array $only = null): array
     {
-        // Без фирмы в контексте запись после сбора снесла бы результаты всех фирм разом.
-        if (!TenantContext::has()) {
-            throw new RuntimeException('Автоаудит запускается только внутри фирмы');
-        }
+        $this->requireTenant();
 
         $this->sources->reset($persist, $verify);
 
@@ -429,7 +495,16 @@ class AutoAuditRunner
 
         $rows = [];
 
-        foreach (Client::with('taxSystem:id,code')->orderBy('name')->get() as $client) {
+        $clients = Client::with('taxSystem:id,code')->orderBy('name');
+
+        // whereIn по списку id упёрся бы в предел параметров на большой фирме: фильтруем в PHP.
+        $only = $only === null ? null : array_flip($only);
+
+        foreach ($clients->get() as $client) {
+            if ($only !== null && !isset($only[$client->id])) {
+                continue;
+            }
+
             array_push($rows, ...$this->checkClient($client, $services, $rules));
         }
 

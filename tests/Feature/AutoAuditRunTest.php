@@ -1976,9 +1976,10 @@ class AutoAuditRunTest extends TestCase
 
         $this->asVendor()->get(route('auto-audit.index'))->assertDontSee($warning);
 
-        // Прошло двое суток: кеш состояния сброшен, строки старые.
+        // Прошло двое суток: кеш состояния сброшен, строки и журнал прогонов старые.
         Cache::forget(RunAutoAuditJob::stateKey($this->tenant->id));
         AutoAuditResult::query()->update(['updated_at' => now()->subDays(2)]);
+        AutoAuditWatchRun::query()->update(['created_at' => now()->subDays(2)]);
 
         $this->asVendor()->get(route('auto-audit.index'))->assertSee($warning)->assertSee('последний');
 
@@ -2535,7 +2536,7 @@ class AutoAuditRunTest extends TestCase
         $runner = new class extends AutoAuditRunner {
             public function __construct() {}
 
-            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false, bool $full = false): array
             {
                 throw new \RuntimeException('разметка потерялась');
             }
@@ -2567,7 +2568,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct() {}
 
-            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false, bool $full = false): array
             {
                 $this->calls++;
 
@@ -2601,7 +2602,7 @@ class AutoAuditRunTest extends TestCase
         $runner = new class extends AutoAuditRunner {
             public function __construct() {}
 
-            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false, bool $full = false): array
             {
                 throw new \RuntimeException('упал');
             }
@@ -2627,7 +2628,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct(private string $key) {}
 
-            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false, bool $full = false): array
             {
                 $this->seen = Cache::get($this->key)['status'] ?? null;
 
@@ -2658,7 +2659,7 @@ class AutoAuditRunTest extends TestCase
 
             public function __construct() {}
 
-            public function run(string $trigger = 'command', bool $verifyFileReads = false): array
+            public function run(string $trigger = 'command', bool $verifyFileReads = false, bool $full = false): array
             {
                 $this->calls++;
 
@@ -4809,7 +4810,7 @@ class AutoAuditRunTest extends TestCase
         \Illuminate\Support\Facades\Exceptions::fake();
 
         $this->app->instance(AutoAuditWatch::class, new class extends AutoAuditWatch {
-            public function record(array $rows, \Illuminate\Support\Collection $before, array $reads, string $trigger, float $seconds): AutoAuditWatchRun
+            public function record(array $rows, \Illuminate\Support\Collection $before, array $reads, string $trigger, float $seconds, ?array $plan = null, ?array $only = null): AutoAuditWatchRun
             {
                 throw new \RuntimeException('наблюдение сломалось');
             }
@@ -4836,6 +4837,237 @@ class AutoAuditRunTest extends TestCase
         $this->assertSame([AutoAuditWatchRun::NIGHT, AutoAuditWatchRun::COMMAND], AutoAuditWatchRun::orderBy('id')->pluck('trigger')->all());
         $this->artisan('autoaudit:watch', ['--tenant' => $this->tenant->id])
             ->expectsOutputToContain('Тревог нет')
+            ->assertSuccessful();
+    }
+
+    // Пропуск клиентов без изменений (шаг 2, 22.12.2026, autoaudit:access --skip-on).
+
+    /** Два клиента с файлами за июль, прогон по обоим. */
+    private function twoCheckedClients(): array
+    {
+        $kept    = $this->client();
+        $changed = $this->client();
+
+        foreach ([$kept, $changed] as $client) {
+            $this->attachSheet($client, "осв-{$client->id}.xls", ['3210' => 100.00, '3410' => 4.00]);
+            $this->attachReport($client, "отчёт-{$client->id}.pdf", base: 100.00, tax: 4.00);
+        }
+
+        $this->runAudit();
+
+        return [$kept, $changed];
+    }
+
+    /** Без флага прогон по-прежнему проверяет всех: строки каждого обновлены. */
+    public function test_skip_is_off_by_default(): void
+    {
+        $this->twoCheckedClients();
+        AutoAuditResult::query()->update(['updated_at' => now()->subDay()]);
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertNull($runner->skipped());
+        $this->assertSame(0, AutoAuditResult::current()->where('updated_at', '<', now()->subHour())->count());
+        $this->assertSame(0, AutoAuditWatchRun::latest('id')->first()->skipped);
+    }
+
+    /**
+     * С флагом проверяется только клиент, у которого появились файлы. Строки второго не
+     * тронуты: ни в историю не ушли, ни обновлены.
+     */
+    public function test_skip_checks_only_changed_clients_and_keeps_the_rest(): void
+    {
+        [$kept, $changed] = $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+        AutoAuditResult::query()->update(['updated_at' => now()->subDay()]);
+        $keptRows = AutoAuditResult::current()->where('client_id', $kept->id)->orderBy('id')->pluck('id')->all();
+
+        $this->attachSheet($changed, 'осв-август.xls', ['3210' => 50.00, '3410' => 2.00], month: 8, taskMonth: 9);
+        $this->attachReport($changed, 'отчёт-август.pdf', base: 50.00, tax: 2.00, month: 8, taskMonth: 9);
+
+        $runner = app(AutoAuditRunner::class);
+        $counts = $runner->run();
+
+        $this->assertSame(['checked' => 1, 'clients' => 2], $runner->skipped());
+        $this->assertSame($keptRows, AutoAuditResult::current()->where('client_id', $kept->id)->orderBy('id')->pluck('id')->all());
+        $this->assertSame(count($keptRows), AutoAuditResult::current()->where('client_id', $kept->id)->where('updated_at', '<', now()->subHour())->count());
+        $this->assertSame(0, AutoAuditResult::whereNotNull('superseded_at')->count());
+        $this->assertSame(4, AutoAuditResult::current()->where('client_id', $changed->id)->count());
+        // Счётчики по всем действующим строкам, а не только по проверенным.
+        $this->assertSame(AutoAuditResult::current()->count(), array_sum($counts));
+        $this->assertSame(['kept' => 2, 'changed' => 0, 'added' => 2, 'gone' => 0], $runner->changes());
+
+        $run = AutoAuditWatchRun::latest('id')->first();
+        $this->assertSame([2, 1, 1, 0], [$run->clients, $run->clients_needed, $run->skipped, $run->alarms]);
+        // Дата «Данные на» сдвинулась, хотя строки пропущенного клиента старые.
+        $this->assertTrue(AutoAuditResult::checkedAt()->greaterThan(now()->subHour()));
+    }
+
+    /** Ничего не поменялось: никого не проверяем, ни одна строка не тронута. */
+    public function test_skip_with_nothing_changed_checks_nobody(): void
+    {
+        $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+        $before = AutoAuditResult::current()->orderBy('id')->get(['id', 'updated_at'])->toArray();
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertSame(['checked' => 0, 'clients' => 2], $runner->skipped());
+        $this->assertSame($before, AutoAuditResult::current()->orderBy('id')->get(['id', 'updated_at'])->toArray());
+        $this->assertSame(['opened' => 0, 'closed' => 0, 'open' => 0], $runner->findingChanges());
+    }
+
+    /** --full и воскресная сверка разборов проверяют всех даже при включённом пропуске. */
+    public function test_full_and_weekly_verification_check_everyone(): void
+    {
+        $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run(full: true);
+        $this->assertNull($runner->skipped());
+        $this->assertSame(0, AutoAuditWatchRun::latest('id')->first()->skipped);
+
+        $runner->run(verifyFileReads: true);
+        $this->assertNull($runner->skipped());
+
+        $this->artisan('autoaudit:run', ['--tenant' => $this->tenant->id])
+            ->expectsOutputToContain('Проверено клиентов 0 из 2')
+            ->assertSuccessful();
+        $this->artisan('autoaudit:run', ['--tenant' => $this->tenant->id, '--full' => true])
+            ->doesntExpectOutputToContain('Проверено клиентов')
+            ->assertSuccessful();
+    }
+
+    /**
+     * Удалённого клиента прогон с пропуском не проверяет, но его строки уходят в историю,
+     * как и при полном. Восстановленный проверяется как новый, а не пропускается по старому
+     * снимку: иначе его строк на странице так и не было бы.
+     */
+    public function test_skip_closes_rows_of_a_deleted_client_and_rechecks_a_restored_one(): void
+    {
+        [$deleted] = $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+
+        $deleted->delete();
+        $this->runAudit();
+
+        $this->assertSame(0, AutoAuditResult::current()->where('client_id', $deleted->id)->count());
+        $this->assertFalse(AutoAuditSnapshot::where('client_id', $deleted->id)->exists());
+
+        $deleted->restore();
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertSame(['checked' => 1, 'clients' => 2], $runner->skipped());
+        $this->assertSame(2, AutoAuditResult::current()->where('client_id', $deleted->id)->count());
+        $this->assertSame(AutoAuditWatchClient::NEW, AutoAuditWatchRun::latest('id')->first()->clients()->sole()->reason);
+    }
+
+    /** Файл подменили на диске мимо Kubik: запись в базе та же, а клиент всё равно проверяется. */
+    public function test_skip_notices_a_file_replaced_on_disk(): void
+    {
+        [$kept, $changed] = $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+
+        $document = BuhTaskDocument::where('name', "осв-{$changed->id}.xls")->firstOrFail();
+        Storage::disk('local')->put($document->path, 'другой файл');
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertSame(['checked' => 1, 'clients' => 2], $runner->skipped());
+        $this->assertSame(AutoAuditWatchClient::TASKS, AutoAuditWatchRun::latest('id')->first()->clients()->sole()->reason);
+    }
+
+    /**
+     * Бухгалтер ответил «исправил», ничего не поменяв. Клиента всё равно проверяем: иначе
+     * ответ висел бы «исправлено», а не «не помогло», до воскресенья.
+     */
+    public function test_skip_rechecks_a_client_answered_fixed(): void
+    {
+        $client = $this->client();
+        $this->attachSheet($client, 'осв.xls', ['3210' => 150.00, '3410' => 4.00]);
+        $this->attachReport($client, 'отчёт.pdf', base: 100.00, tax: 4.00);
+        $this->runAudit();
+        $this->tenant->setAutoAuditSkip(true);
+
+        AutoAuditResult::query()->update(['updated_at' => now()->subHour()]);
+        $finding = AutoAuditFinding::sole();
+        $result  = AutoAuditResult::current()->where('rule', '1')->firstOrFail();
+        AutoAuditFindingMessage::create([
+            'finding_id' => $finding->id, 'result_id' => $result->id, 'employee_id' => $this->admin->id,
+            'by_vendor' => false, 'kind' => AutoAuditFindingMessage::FIXED, 'body' => 'Исправил',
+        ]);
+        // Ночной прогон идёт позже ответа, а не в ту же секунду.
+        $this->travel(1)->minutes();
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertSame(['checked' => 1, 'clients' => 1], $runner->skipped());
+        $this->assertSame(AutoAuditWatchClient::FIXED, AutoAuditWatchRun::latest('id')->first()->clients()->sole()->reason);
+        $this->assertTrue($finding->fresh()->fixDidNotHelp($result->fresh()));
+
+        // Следующей ночью ответ уже учтён: клиента снова пропускаем.
+        $runner->run();
+        $this->assertSame(['checked' => 0, 'clients' => 1], $runner->skipped());
+    }
+
+    /**
+     * Файл приложили, пока шёл прогон: строки посчитаны по одному, снимок записал бы другое.
+     * Снимок не пишем, и следующий прогон проверит клиента снова.
+     */
+    public function test_snapshot_is_not_written_when_tasks_move_during_the_run(): void
+    {
+        [, $changed] = $this->twoCheckedClients();
+        $this->tenant->setAutoAuditSkip(true);
+        $hash = AutoAuditSnapshot::where('client_id', $changed->id)->value('hash');
+
+        $test = $this;
+        $this->app->instance(AutoAuditWatch::class, new class($test, $changed) extends AutoAuditWatch {
+            private bool $done = false;
+
+            public function __construct(private $test, private Client $client) {}
+
+            public function plan(): array
+            {
+                $plan = parent::plan();
+
+                if (!$this->done) {
+                    $this->done = true;
+                    $this->test->attachLateSheet($this->client);
+                }
+
+                return $plan;
+            }
+        });
+
+        $runner = app(AutoAuditRunner::class);
+        $runner->run();
+
+        $this->assertSame(['checked' => 0, 'clients' => 2], $runner->skipped());
+        $this->assertSame($hash, AutoAuditSnapshot::where('client_id', $changed->id)->value('hash'));
+
+        $runner->run();
+        $this->assertSame(['checked' => 1, 'clients' => 2], $runner->skipped());
+    }
+
+    /** Для теста выше: файл, приложенный «во время прогона». */
+    public function attachLateSheet(Client $client): void
+    {
+        $this->attachSheet($client, 'осв-август.xls', ['3210' => 50.00, '3410' => 2.00], month: 8, taskMonth: 9);
+    }
+
+    /** Пробный прогон говорит, скольких проверил бы прогон с пропуском. */
+    public function test_dry_run_tells_how_many_clients_skip_would_check(): void
+    {
+        $this->twoCheckedClients();
+
+        $this->artisan('autoaudit:run', ['--tenant' => $this->tenant->id, '--dry-run' => true])
+            ->expectsOutputToContain('С пропуском проверили бы клиентов 0 из 2 (флаг пропуска у фирмы выключен)')
             ->assertSuccessful();
     }
 

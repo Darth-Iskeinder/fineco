@@ -38,7 +38,8 @@ class RunAutoAudit extends Command
         {--tenant= : Фирма (id)}
         {--all : Все фирмы ночного прогона по очереди (autoaudit:access --nightly-on)}
         {--dry-run : Посчитать и показать, что изменится, ничего не записывая}
-        {--verify-cache : Разобрать каждый файл заново и сравнить с запомненным разбором, ничего не записывая}';
+        {--verify-cache : Разобрать каждый файл заново и сравнить с запомненным разбором, ничего не записывая}
+        {--full : Проверить всех клиентов, даже если фирма пропускает клиентов без изменений}';
 
     protected $description = 'Прогнать автоаудит по фирме или по всем фирмам ночного прогона и записать результат';
 
@@ -98,11 +99,12 @@ class RunAutoAudit extends Command
         $failed = [];
 
         // Ночь на воскресенье по Бишкеку: файлы разбираются заново и сверяются с запомненным
-        // (FileReadCache). Прогон дольше обычного, но расхождение не проживёт больше недели.
+        // (FileReadCache), и проверяются все клиенты, даже у фирм с пропуском. Прогон дольше
+        // обычного, но ни расхождение разбора, ни упущенное снимком не проживут больше недели.
         $verify = now()->setTimezone(config('app.display_timezone'))->isSunday();
 
         if ($verify) {
-            $this->line('Воскресенье: все файлы разбираются заново и сверяются с запомненным разбором');
+            $this->line('Воскресенье: проверяются все клиенты, все файлы разбираются заново и сверяются с запомненным разбором');
         }
 
         foreach ($tenants as $tenant) {
@@ -163,7 +165,7 @@ class RunAutoAudit extends Command
 
         try {
             // --all ставит ночной крон, так его прогоны и видно в журнале наблюдения.
-            $counts = RunAutoAuditJob::perform($tenant, $runner, $this->option('all') ? AutoAuditWatchRun::NIGHT : AutoAuditWatchRun::COMMAND, $verifyFileReads);
+            $counts = RunAutoAuditJob::perform($tenant, $runner, $this->option('all') ? AutoAuditWatchRun::NIGHT : AutoAuditWatchRun::COMMAND, $verifyFileReads, (bool) $this->option('full'));
         } catch (Throwable $e) {
             // Состояние «упала» и журнал сбоев perform уже записал, здесь только сказать.
             $this->error('Проверка не прошла: ' . $e->getMessage());
@@ -183,6 +185,13 @@ class RunAutoAudit extends Command
         }
 
         $changes = $runner->changes();
+
+        if ($skipped = $runner->skipped()) {
+            $this->line(sprintf(
+                'Проверено клиентов %d из %d, у остальных %d ничего не поменялось, их строки не тронуты',
+                $skipped['checked'], $skipped['clients'], $skipped['clients'] - $skipped['checked'],
+            ));
+        }
 
         $this->line(sprintf(
             'Без изменений %d, сменилось %d, новых %d, ушло %d',
@@ -243,6 +252,15 @@ class RunAutoAudit extends Command
             $this->line(sprintf(
                 'Пробный прогон, ничего не записано. Без изменений %d, сменится %d, новых %d, уйдёт %d',
                 $diff['kept'], count($diff['changed']), count($diff['added']), count($diff['gone']),
+            ));
+
+            // Пробный прогон считает всех. Строка ниже говорит, скольких проверил бы прогон
+            // с пропуском (autoaudit:access --skip-on): по ней видно, что даст пропуск фирме.
+            $plan = $runner->skipPreview();
+            $this->line(sprintf(
+                'С пропуском проверили бы клиентов %d из %d (флаг пропуска у фирмы %s)',
+                $plan['checked'], $plan['clients'],
+                Tenant::find(TenantContext::id())?->autoAuditSkip() ? 'включён' : 'выключен',
             ));
 
             foreach ($diff['added'] as $row) {

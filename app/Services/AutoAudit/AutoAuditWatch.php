@@ -3,6 +3,7 @@
 namespace App\Services\AutoAudit;
 
 use App\Models\AutoAuditDocumentRead;
+use App\Models\AutoAuditFindingMessage;
 use App\Models\AutoAuditResult;
 use App\Models\AutoAuditSnapshot;
 use App\Models\AutoAuditWatchClient;
@@ -16,6 +17,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * Наблюдение за прогоном: кого из клиентов нужно было проверять, а кого можно было
@@ -37,8 +39,14 @@ use Illuminate\Support\Facades\DB;
  * её периода: так квартальный ЕН попадает в перепроверку при замене любой из трёх ОСВ.
  *
  * Тревога. Снимок не поменялся, а итог сверки поменялся: снимок что-то упустил, и
- * пропускать по нему пока нельзя. Тревоги две, по клиенту целиком и по месяцам. Журнал
- * собираем, пока тревог нет неделями, тогда и включаем экономию.
+ * пропускать по нему нельзя. Тревоги две, по клиенту целиком и по месяцам.
+ *
+ * С 22.12.2026 (шаг 2) снимок не только наблюдает. plan() до прогона говорит, кого
+ * проверять, и у фирм с флагом пропуска прогон проверяет только их. Тревогу тогда видно
+ * только у проверенных, поэтому ночь на воскресенье проверяет всех. Снимок пишется только
+ * проверенным и только если их данные не сдвинулись за время прогона (record).
+ * Влияет на итог что-то новое: добавить это в снимок (clientHash, settingsHash, inputs),
+ * иначе пропуск оставит устаревший итог до воскресенья.
  *
  * Сверка = клиент × период × проверка (№1-№7). Строка «4,5,6,7» считается за четыре.
  */
@@ -54,66 +62,97 @@ class AutoAuditWatch
     ];
 
     /** Причины, по которым клиента перепроверяют целиком. */
-    private const WHOLE = [AutoAuditWatchClient::NEW, AutoAuditWatchClient::CODE, AutoAuditWatchClient::SETTINGS, AutoAuditWatchClient::CLIENT];
+    private const WHOLE = [AutoAuditWatchClient::NEW, AutoAuditWatchClient::CODE, AutoAuditWatchClient::SETTINGS, AutoAuditWatchClient::CLIENT, AutoAuditWatchClient::FIXED];
 
     /**
-     * @param array                         $rows   строки этого прогона
-     * @param Collection<int, AutoAuditResult> $before действующие строки до записи прогона
-     * @param array                         $reads  что прогон прочитал, AutoAuditSources::documentReads
+     * Кого проверять в этом прогоне (шаг 2, 22.12.2026). Считается до прогона по тем же
+     * данным, что и снимок; файлы не открываются, только их размер и время на диске.
+     *
+     * Проверять: снимок поменялся (новый клиент, код, настройки, карточка, задачи и файлы)
+     * или бухгалтер ответил «исправил» уже после последней проверки клиента. Без второго
+     * ответ так и висел бы «исправлено», а не «не помогло», до полного прогона.
+     *
+     * raw: отпечаток задач и файлов клиента без деления на месяцы. После прогона record
+     * сверяет его заново: поменялся за время прогона, значит снимок не пишем.
+     *
+     * @return array{check: int[], fixed: int[], raw: array<int, string>, clients: int}
      */
-    public function record(array $rows, Collection $before, array $reads, string $trigger, float $seconds): AutoAuditWatchRun
+    public function plan(): array
     {
-        $tenant   = Tenant::find(TenantContext::id());
-        $services = Service::whereIn('reference_id', array_column(AutoAuditSources::SIDES, 'ref'))->get(['id', 'reference_id', 'splits_by_branch']);
-        $sideOf   = [];   // id БП => сторона сверки
+        $base      = $this->base();
+        $inputs    = $this->inputs($base['logs'], $base['sideOf'], [], $base['stored']);
+        $snapshots = AutoAuditSnapshot::get()->keyBy('client_id');
+        $fixed     = $this->answeredFixed();
+        $clients   = $this->clients();
+        $check     = [];
+        $raw       = [];
 
-        foreach (AutoAuditSources::SIDES as $side => $definition) {
-            foreach ($services->where('reference_id', $definition['ref']) as $service) {
-                $sideOf[$service->id] = $side;
+        foreach ($clients as $client) {
+            $parts    = ['client' => $this->clientHash($client)] + $base['common'];
+            $months   = $this->monthHashes($inputs[$client->id] ?? []);
+            $previous = $snapshots[$client->id] ?? null;
+            $touched  = $previous ? $this->touched($months, $previous->months ?? []) : array_keys($months);
+
+            $raw[$client->id] = $this->rawHash($parts, $inputs[$client->id] ?? []);
+
+            if ($this->reason($previous, $parts, $touched) !== AutoAuditWatchClient::SAME || isset($fixed[$client->id])) {
+                $check[] = $client->id;
             }
         }
 
-        $common = ['settings' => $this->settingsHash($tenant, $services), 'code' => self::codeHash()];
+        return ['check' => $check, 'fixed' => array_keys($fixed), 'raw' => $raw, 'clients' => $clients->count()];
+    }
 
-        $logs = BuhTaskLog::whereHas('estimateItem', fn ($q) => $q->whereIn('service_id', array_keys($sideOf)))
-            ->with(['documents:id,documentable_type,documentable_id,path', 'estimateItem:id,service_id'])
-            ->get(['id', 'client_id', 'estimate_item_id', 'year', 'month', 'status', 'force_closed', 'force_close_reason']);
+    /**
+     * @param array                            $rows   строки этого прогона
+     * @param Collection<int, AutoAuditResult> $before действующие строки до записи прогона, все
+     * @param array                            $reads  что прогон прочитал, AutoAuditSources::documentReads
+     * @param array|null                       $plan   plan() до прогона; null: снимок пишем всем, как до шага 2
+     * @param int[]|null                       $only   кого прогон проверял; null: всех
+     */
+    public function record(array $rows, Collection $before, array $reads, string $trigger, float $seconds, ?array $plan = null, ?array $only = null): AutoAuditWatchRun
+    {
+        $base = $this->base();
 
-        $stored = AutoAuditDocumentRead::get()->keyBy('document_id');
+        return DB::transaction(function () use ($rows, $before, $reads, $trigger, $seconds, $plan, $only, $base) {
+            $this->storeReads($reads, $base['logs'], $base['stored']);
 
-        return DB::transaction(function () use ($rows, $before, $reads, $trigger, $seconds, $logs, $sideOf, $stored, $common) {
-            $this->storeReads($reads, $logs, $stored);
-
-            $inputs  = $this->inputs($logs, $sideOf, $reads, $stored);
-            $changed = $this->changedKeys($rows, $before);
+            $inputs  = $this->inputs($base['logs'], $base['sideOf'], $reads, $base['stored']);
+            $checked = $only === null ? null : array_flip($only);
+            $fixed   = array_flip($plan['fixed'] ?? []);
+            // Строки непроверенных клиентов прогон не трогал: их нет в $rows, и без этого
+            // фильтра каждая выглядела бы ушедшей, а клиент давал бы ложную тревогу.
+            $changed = $this->changedKeys($rows, $checked === null ? $before : $before->filter(fn (AutoAuditResult $r) => isset($checked[$r->client_id])));
             $checks  = [];   // клиент => [[сверок, месяцы], ...]
 
             foreach ($rows as $row) {
                 $checks[$row['client_id']][] = [self::checksIn($row['rule']), self::monthsOf($row['period_from'] ?? null, $row['period_to'] ?? null, $row['sources'] ?? [])];
             }
 
+            // Непроверенных считаем по их действующим строкам: сверки у них есть, просто
+            // в этот раз не пересчитывались.
+            foreach ($checked === null ? [] : $before as $old) {
+                if (!isset($checked[$old->client_id])) {
+                    $checks[$old->client_id][] = [self::checksIn($old->rule), self::monthsOf($old->period_from, $old->period_to, $old->sources ?? [])];
+                }
+            }
+
             $snapshots = AutoAuditSnapshot::get()->keyBy('client_id');
-            $total     = ['clients' => 0, 'clients_needed' => 0, 'checks' => 0, 'checks_by_client' => 0, 'checks_by_month' => 0, 'alarms' => 0, 'alarms_by_month' => 0];
+            $total     = ['clients' => 0, 'clients_needed' => 0, 'checks' => 0, 'checks_by_client' => 0, 'checks_by_month' => 0, 'alarms' => 0, 'alarms_by_month' => 0, 'skipped' => 0];
             $written   = [];
 
-            $clients = Client::get(['id', 'inn', 'accounting_method', 'tax_system_id', ...array_values(Client::SERVICE_SCOPE_COLUMNS)]);
-
-            foreach ($clients as $client) {
-                $parts = ['client' => $this->clientHash($client)] + $common;
-                $months = array_map(fn (array $items) => sha1(implode("\n", $items)), $inputs[$client->id] ?? []);
-                ksort($months);
-
+            foreach ($this->clients() as $client) {
+                $parts    = ['client' => $this->clientHash($client)] + $base['common'];
+                $months   = $this->monthHashes($inputs[$client->id] ?? []);
                 $previous = $snapshots[$client->id] ?? null;
                 $touched  = $previous ? $this->touched($months, $previous->months ?? []) : array_keys($months);
-                $reason   = match (true) {
-                    !$previous                                          => AutoAuditWatchClient::NEW,
-                    ($previous->parts['code'] ?? null) !== $parts['code']         => AutoAuditWatchClient::CODE,
-                    ($previous->parts['settings'] ?? null) !== $parts['settings'] => AutoAuditWatchClient::SETTINGS,
-                    ($previous->parts['client'] ?? null) !== $parts['client']     => AutoAuditWatchClient::CLIENT,
-                    (bool) $touched                                     => AutoAuditWatchClient::TASKS,
-                    default                                             => AutoAuditWatchClient::SAME,
-                };
+                $reason   = $this->reason($previous, $parts, $touched);
 
+                if ($reason === AutoAuditWatchClient::SAME && isset($fixed[$client->id])) {
+                    $reason = AutoAuditWatchClient::FIXED;
+                }
+
+                $isChecked = $checked === null || isset($checked[$client->id]);
                 $whole    = in_array($reason, self::WHOLE, true);
                 $own      = $checks[$client->id] ?? [];
                 $all      = array_sum(array_column($own, 0));
@@ -132,6 +171,7 @@ class AutoAuditWatch
                 $total['checks_by_month']  += $needed ? $byMonth : 0;
                 $total['alarms']           += (int) $alarm;
                 $total['alarms_by_month']  += (int) $alarmBy;
+                $total['skipped']          += (int) !$isChecked;
 
                 if ($needed || $alarmBy) {
                     $written[] = [
@@ -146,14 +186,23 @@ class AutoAuditWatch
                     ];
                 }
 
+                // Снимок пишем только тем, кого прогон проверил, и только если их задачи,
+                // файлы, карточка и настройки за время прогона не сдвинулись. Иначе строки
+                // посчитаны по одному, а снимок записал бы другое, и следующая ночь пропустила
+                // бы клиента с устаревшим итогом. Не записали: следующая ночь проверит его снова.
                 $hash = sha1(json_encode([$parts, $months]));
+                $save = $isChecked && (!$plan || ($plan['raw'][$client->id] ?? null) === $this->rawHash($parts, $inputs[$client->id] ?? []));
 
-                if ($previous?->hash !== $hash) {
+                if ($save && $previous?->hash !== $hash) {
                     AutoAuditSnapshot::updateOrCreate(['client_id' => $client->id], ['hash' => $hash, 'parts' => $parts, 'months' => $months]);
                 }
             }
 
-            $run = AutoAuditWatchRun::create($total + ['trigger' => $trigger, 'seconds' => round($seconds, 1), 'code_hash' => $common['code']]);
+            // Снимки удалённых клиентов убираем: восстановленный клиент проверится как новый.
+            // Его строки при удалении ушли в историю, и по старому снимку его бы пропустили.
+            AutoAuditSnapshot::whereNotIn('client_id', Client::select('id'))->delete();
+
+            $run = AutoAuditWatchRun::create($total + ['trigger' => $trigger, 'seconds' => round($seconds, 1), 'code_hash' => $base['common']['code']]);
 
             foreach ($written as $client) {
                 $run->clients()->create($client);
@@ -161,6 +210,97 @@ class AutoAuditWatch
 
             return $run;
         });
+    }
+
+    /** Общее для plan и record: БП сторон, задачи, прочитанное раньше и общие части снимка. */
+    private function base(): array
+    {
+        $tenant   = Tenant::find(TenantContext::id());
+        $services = Service::whereIn('reference_id', array_column(AutoAuditSources::SIDES, 'ref'))->get(['id', 'reference_id', 'splits_by_branch']);
+        $sideOf   = [];   // id БП => сторона сверки
+
+        foreach (AutoAuditSources::SIDES as $side => $definition) {
+            foreach ($services->where('reference_id', $definition['ref']) as $service) {
+                $sideOf[$service->id] = $side;
+            }
+        }
+
+        return [
+            'sideOf' => $sideOf,
+            'common' => ['settings' => $this->settingsHash($tenant, $services), 'code' => self::codeHash()],
+            'logs'   => BuhTaskLog::whereHas('estimateItem', fn ($q) => $q->whereIn('service_id', array_keys($sideOf)))
+                ->with(['documents:id,documentable_type,documentable_id,path', 'estimateItem:id,service_id'])
+                ->get(['id', 'client_id', 'estimate_item_id', 'year', 'month', 'status', 'force_closed', 'force_close_reason']),
+            'stored' => AutoAuditDocumentRead::get()->keyBy('document_id'),
+        ];
+    }
+
+    /** Клиенты фирмы, без удалённых: те же, что проверяет прогон. */
+    private function clients(): Collection
+    {
+        return Client::get(['id', 'inn', 'accounting_method', 'tax_system_id', ...array_values(Client::SERVICE_SCOPE_COLUMNS)]);
+    }
+
+    private function reason(?AutoAuditSnapshot $previous, array $parts, array $touched): string
+    {
+        return match (true) {
+            !$previous                                                    => AutoAuditWatchClient::NEW,
+            ($previous->parts['code'] ?? null) !== $parts['code']         => AutoAuditWatchClient::CODE,
+            ($previous->parts['settings'] ?? null) !== $parts['settings'] => AutoAuditWatchClient::SETTINGS,
+            ($previous->parts['client'] ?? null) !== $parts['client']     => AutoAuditWatchClient::CLIENT,
+            (bool) $touched                                               => AutoAuditWatchClient::TASKS,
+            default                                                       => AutoAuditWatchClient::SAME,
+        };
+    }
+
+    /** Месяц => отпечаток его задач и файлов. */
+    private function monthHashes(array $months): array
+    {
+        $hashes = array_map(fn (array $items) => sha1(implode("\n", $items)), $months);
+        ksort($hashes);
+
+        return $hashes;
+    }
+
+    /** Отпечаток клиента без деления на месяцы: деление зависит от прочитанного, а это нет. */
+    private function rawHash(array $parts, array $months): string
+    {
+        $items = array_values(array_unique(array_merge([], ...array_values($months))));
+        sort($items);
+
+        return sha1(json_encode([$parts, $items]));
+    }
+
+    /**
+     * Клиенты, где бухгалтер ответил «исправил» на открытую находку позже, чем прогон
+     * последний раз обновлял его строки.
+     *
+     * @return array<int, true>
+     */
+    private function answeredFixed(): array
+    {
+        $checkedAt = AutoAuditResult::current()
+            ->selectRaw('client_id, max(updated_at) as checked_at')
+            ->groupBy('client_id')
+            ->pluck('checked_at', 'client_id');
+
+        $messages = AutoAuditFindingMessage::where('kind', AutoAuditFindingMessage::FIXED)
+            ->whereHas('finding', fn ($q) => $q->open())
+            ->with('finding:id,client_id')
+            ->get(['id', 'finding_id', 'created_at']);
+
+        $fixed = [];
+
+        foreach ($messages as $message) {
+            $client = $message->finding->client_id;
+            $at     = $checkedAt[$client] ?? null;
+
+            if (!$at || $message->created_at->greaterThan(CarbonImmutable::parse($at))) {
+                $fixed[$client] = true;
+            }
+        }
+
+        return $fixed;
     }
 
     /**
@@ -228,6 +368,11 @@ class AutoAuditWatch
     private function inputs(Collection $logs, array $sideOf, array $reads, Collection $stored): array
     {
         $inputs = [];
+        $disk   = Storage::disk('local');
+
+        // Размер и время файла на диске: подмену файла мимо Kubik (руками на сервере, из
+        // копии) запись в базе не покажет, а они покажут. Файл при этом не открывается.
+        clearstatcache();
 
         foreach ($logs as $log) {
             $side = $sideOf[$log->estimateItem?->service_id] ?? null;
@@ -256,8 +401,11 @@ class AutoAuditWatch
             }
 
             foreach ($log->documents as $document) {
+                $file  = $disk->path($document->path);
+                $stamp = @is_file($file) ? @filesize($file) . ':' . @filemtime($file) : 'none';
+
                 foreach ($this->documentMonths($document, $reads, $stored) ?: [$taskMonth] as $month) {
-                    $inputs[$log->client_id][$month][] = "file:{$task}:{$document->id}:{$document->path}";
+                    $inputs[$log->client_id][$month][] = "file:{$task}:{$document->id}:{$document->path}:{$stamp}";
                 }
             }
         }

@@ -171,8 +171,7 @@ class AutoAuditClientBoard
 
         $findings = $this->findings($results->flatten(), $details);
 
-        $checkedAt       = AutoAuditResult::current()->max('updated_at');
-        $this->checkedAt = $checkedAt ? CarbonImmutable::parse($checkedAt) : null;
+        $this->checkedAt = AutoAuditResult::checkedAt();
 
         // Раньше старта автоаудита в фирме клетки пустые: там «не проверено» было бы враньём.
         $start = $tenant?->autoAuditFrom() ?? AutoAuditResult::current()->min('period_from');

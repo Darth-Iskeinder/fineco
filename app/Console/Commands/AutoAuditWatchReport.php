@@ -41,12 +41,13 @@ class AutoAuditWatchReport extends Command
             }
 
             $this->table(
-                ['Когда', 'Кто', 'Клиентов', 'Нужно', 'Сверок', 'По клиенту', 'По месяцам', 'Тревог', 'По месяцам', 'Сек'],
+                ['Когда', 'Кто', 'Клиентов', 'Нужно', 'Пропущено', 'Сверок', 'По клиенту', 'По месяцам', 'Тревог', 'По месяцам', 'Сек'],
                 $runs->map(fn (AutoAuditWatchRun $r) => [
                     $r->created_at->setTimezone(config('app.display_timezone'))->format('d.m H:i'),
                     $r->trigger === AutoAuditWatchRun::NIGHT ? 'ночь' : 'команда',
                     $r->clients,
                     $r->clients_needed,
+                    $r->skipped,
                     $r->checks,
                     $r->checks_by_client,
                     $r->checks_by_month,
@@ -58,7 +59,8 @@ class AutoAuditWatchReport extends Command
 
             $this->line('Нужно: клиентов, у которых что-то поменялось. Сверок: сколько сделал прогон.');
             $this->line('По клиенту и по месяцам: сколько сверок нужно было бы при экономии.');
-            $this->line('Тревога: снимок тот же, а итог сверки поменялся. Пока они есть, экономию не включаем.');
+            $this->line('Пропущено: клиентов, которых прогон не проверял (флаг --skip-on). 0: проверял всех.');
+            $this->line('Тревога: снимок тот же, а итог сверки поменялся. Видна только у проверенных, поэтому воскресенье проверяет всех.');
 
             $this->details($runs->first());
 

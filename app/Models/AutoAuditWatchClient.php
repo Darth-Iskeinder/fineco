@@ -19,6 +19,7 @@ class AutoAuditWatchClient extends Model
     public const CLIENT   = 'client';     // карточка: ИНН, метод учёта, что ведём
     public const TASKS    = 'tasks';      // задачи или файлы в отдельных месяцах
     public const SAME     = 'same';       // ничего не поменялось
+    public const FIXED    = 'fixed';      // бухгалтер ответил «исправил» после последней проверки
 
     public const REASONS = [
         self::NEW      => 'новый',
@@ -27,6 +28,7 @@ class AutoAuditWatchClient extends Model
         self::CLIENT   => 'карточка клиента',
         self::TASKS    => 'задачи и файлы',
         self::SAME     => 'без изменений',
+        self::FIXED    => 'ответ «исправил»',
     ];
 
     protected $fillable = ['run_id', 'client_id', 'reason', 'months', 'checks', 'checks_by_month', 'changed', 'alarm', 'alarm_by_month'];

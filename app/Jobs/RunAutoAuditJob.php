@@ -66,10 +66,11 @@ class RunAutoAuditJob
      * остался: две команды из двух терминалов так же дали бы два прогона сразу.
      *
      * @param bool $verifyFileReads разобрать все файлы заново и сверить с запомненным (ночь на воскресенье)
+     * @param bool $full            проверить всех клиентов, даже если фирма пропускает клиентов без изменений
      * @return array<string, int>|null счётчики исходов, или null, если прогон уже идёт
      * @throws Throwable то, что бросил сам прогон: состояние и журнал сбоев уже записаны
      */
-    public static function perform(int $tenantId, AutoAuditRunner $runner, string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false): ?array
+    public static function perform(int $tenantId, AutoAuditRunner $runner, string $trigger = AutoAuditWatchRun::COMMAND, bool $verifyFileReads = false, bool $full = false): ?array
     {
         $lock = Cache::lock(self::lockKey($tenantId), self::LOCK_SECONDS);
 
@@ -83,7 +84,7 @@ class RunAutoAuditJob
         try {
             self::markRunning($tenantId);
 
-            $counts = TenantContext::for($tenantId, fn () => $runner->run($trigger, $verifyFileReads));
+            $counts = TenantContext::for($tenantId, fn () => $runner->run($trigger, $verifyFileReads, $full));
 
             Cache::put($key, [
                 'status'      => self::DONE,

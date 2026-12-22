@@ -41,6 +41,9 @@ class Tenant extends Model
     /** Ключ в settings: фирма идёт в ночной прогон автоаудита (autoaudit:run --all). */
     public const SETTING_AUTO_AUDIT_NIGHTLY = 'auto_audit_nightly';
 
+    /** Ключ в settings: прогон автоаудита пропускает клиентов, у которых ничего не поменялось. */
+    public const SETTING_AUTO_AUDIT_SKIP = 'auto_audit_skip';
+
     /** Ключ в settings: свои счета ОСВ у проверок автоаудита, см. autoAuditAccounts(). */
     public const SETTING_AUTO_AUDIT_ACCOUNTS = 'auto_audit_accounts';
 
@@ -323,6 +326,21 @@ class Tenant extends Model
     public function setAutoAuditNightly(bool $enabled): void
     {
         $this->settings = array_merge($this->settings ?? [], [self::SETTING_AUTO_AUDIT_NIGHTLY => $enabled]);
+        $this->save();
+    }
+
+    /**
+     * Пропускает ли прогон автоаудита клиентов, у которых ничего не поменялось (22.12.2026).
+     * Ночь на воскресенье и autoaudit:run --full всё равно проверяют всех.
+     */
+    public function autoAuditSkip(): bool
+    {
+        return (bool) ($this->settings[self::SETTING_AUTO_AUDIT_SKIP] ?? false);
+    }
+
+    public function setAutoAuditSkip(bool $enabled): void
+    {
+        $this->settings = array_merge($this->settings ?? [], [self::SETTING_AUTO_AUDIT_SKIP => $enabled]);
         $this->save();
     }
 

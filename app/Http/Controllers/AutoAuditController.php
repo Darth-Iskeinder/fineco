@@ -150,7 +150,7 @@ class AutoAuditController extends Controller
         $page = $this->paginate($results, $request);
 
         $state     = $this->state();
-        $checkedAt = AutoAuditResult::current()->latest('updated_at')->value('updated_at');
+        $checkedAt = AutoAuditResult::checkedAt();
 
         return view('auto-audit.index', [
             'results'       => $page,
@@ -405,7 +405,9 @@ class AutoAuditController extends Controller
      * время последнего (null, если не было ни одного). Иначе, и вне ночного прогона, null.
      *
      * Время берём из состояния прогона в кеше, а если его нет (кеш живёт неделю и может
-     * быть сброшен), из последнего обновления строк: прогон трогает каждую действующую.
+     * быть сброшен), из AutoAuditResult::checkedAt: последнее обновление строк или запись
+     * в журнале наблюдения. Журнал нужен с 22.12.2026: прогон с пропуском обновляет строки
+     * только проверенных клиентов.
      *
      * @return array{last: ?CarbonImmutable}|null
      */

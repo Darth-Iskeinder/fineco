@@ -19,6 +19,9 @@ use Illuminate\Console\Command;
  * --nightly-on включает фирму в ночной прогон `autoaudit:run --all`. Порядок подключения:
  * разметить эталонные БП, задать --from, пробный прогон фирмы, и только потом --nightly-on.
  *
+ * --skip-on: прогон пропускает клиентов, у которых ничего не поменялось (снимок тот же).
+ * Ночь на воскресенье и autoaudit:run --full проверяют всех. --skip-off: снова всех всегда.
+ *
  * Без --on и --off только показывает, как сейчас: команда меняет то, что видят люди
  * в фирме, и случайный запуск ничего не должен трогать. Повторный --on или --off
  * безвреден.
@@ -35,7 +38,9 @@ class AutoAuditAccess extends Command
         {--findings-off : Спрятать от руководителя ответы по находкам}
         {--from= : С какого отчётного месяца проверять фирму, 2026-09; all = все месяцы}
         {--nightly-on : Включить фирму в ночной прогон (autoaudit:run --all)}
-        {--nightly-off : Убрать фирму из ночного прогона}';
+        {--nightly-off : Убрать фирму из ночного прогона}
+        {--skip-on : Прогон пропускает клиентов, у которых ничего не поменялось}
+        {--skip-off : Прогон снова проверяет всех клиентов}';
 
     protected $description = 'Показать или поменять, видит ли руководитель фирмы страницу автоаудита';
 
@@ -74,6 +79,12 @@ class AutoAuditAccess extends Command
             return self::FAILURE;
         }
 
+        if ($this->option('skip-on') && $this->option('skip-off')) {
+            $this->error('Выберите что-то одно: --skip-on или --skip-off');
+
+            return self::FAILURE;
+        }
+
         $from = $this->option('from');
 
         if ($from !== null && $from !== 'all' && !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $from)) {
@@ -96,6 +107,10 @@ class AutoAuditAccess extends Command
 
         if ($this->option('nightly-on') || $this->option('nightly-off')) {
             $tenant->setAutoAuditNightly((bool) $this->option('nightly-on'));
+        }
+
+        if ($this->option('skip-on') || $this->option('skip-off')) {
+            $tenant->setAutoAuditSkip((bool) $this->option('skip-on'));
         }
 
         if ($this->option('on') || $this->option('off')) {
@@ -121,6 +136,7 @@ class AutoAuditAccess extends Command
         // НА УДАЛЕНИЕ (15.12.2026): $this->line('Вкладка «По клиентам» руководителю: ' . ($tenant->autoAuditClientsEnabled() ? 'видна' : 'скрыта'));
         $this->line('Проверяет отчёты: ' . ($tenant->autoAuditFrom() ? 'с ' . $tenant->autoAuditFrom() : 'за все месяцы'));
         $this->line('Ночной прогон: ' . ($tenant->autoAuditNightly() ? 'включён' : 'выключен'));
+        $this->line('Пропуск клиентов без изменений: ' . ($tenant->autoAuditSkip() ? 'включён (воскресенье и --full проверяют всех)' : 'выключен, проверяются все'));
 
         return self::SUCCESS;
     }

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Carbon\CarbonImmutable;
 use App\Models\Concerns\BelongsToTenant;
 use App\Services\AutoAudit\AutoAuditRunner;
 use App\Services\AutoAudit\DocumentPeriod;
@@ -81,6 +82,21 @@ class AutoAuditResult extends Model
     {
         // Клиента могли удалить после прогона: строка должна показаться, а не упасть.
         return $this->belongsTo(Client::class)->withTrashed();
+    }
+
+    /**
+     * Когда фирму проверяли последний раз: по строкам и по журналу наблюдения, что позже.
+     * С пропуском клиентов без изменений (22.12.2026) прогон обновляет только строки
+     * проверенных, и по одним строкам «Данные на» застывала бы на прошлом прогоне.
+     */
+    public static function checkedAt(): ?CarbonImmutable
+    {
+        $dates = array_filter([
+            self::current()->max('updated_at'),
+            AutoAuditWatchRun::max('created_at'),
+        ]);
+
+        return $dates ? max(array_map(fn ($d) => CarbonImmutable::parse($d), $dates)) : null;
     }
 
     /** Действующие строки, без истории. */

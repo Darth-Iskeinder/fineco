@@ -4,6 +4,7 @@ namespace App\Services\AutoAudit;
 
 use App\Models\AutoAuditFinding;
 use App\Models\AutoAuditResult;
+use App\Models\Client;
 use RuntimeException;
 
 /**
@@ -127,16 +128,28 @@ class AutoAuditStore
      *   - строки больше нет (исправили, клиента удалили, сняли с полного обслуживания):
      *     прежней ставим superseded_at. Ничего не удаляем;
      *   - строка новая: пишем.
+     *
+     * $clientIds (шаг 2, 22.12.2026): прогон проверял только этих клиентов. Строки остальных
+     * не трогаем вовсе, их итог не пересчитывался. Исключение: клиента удалили, тогда его
+     * строки уходят в историю, как и при полном прогоне. null: проверены все.
+     *
+     * @param int[]|null $clientIds
      */
-    public function store(array $rows): array
+    public function store(array $rows, ?array $clientIds = null): array
     {
         $now     = now();
         $changes = ['kept' => 0, 'changed' => 0, 'added' => 0, 'gone' => 0];
+        $only    = $clientIds === null ? null : array_flip($clientIds);
+        $active  = $clientIds === null ? null : array_flip(Client::pluck('id')->all());
 
         // Правило фирмы на модели: строки других фирм сюда не попадают.
         $current = [];
 
         foreach (AutoAuditResult::current()->orderBy('id')->get() as $result) {
+            if ($only !== null && !isset($only[$result->client_id]) && isset($active[$result->client_id])) {
+                continue;
+            }
+
             $key = $result->key();
 
             // Двух действующих с одним ключом быть не должно. Если всё же вышло, лишнюю
@@ -157,6 +170,12 @@ class AutoAuditStore
             // бы между прогонами. Лучше упасть, ничего не записав, чем тихо копить путаницу.
             if (isset($seen[$key])) {
                 throw new RuntimeException("Две строки автоаудита с одним ключом {$key}. Результаты прошлого прогона не тронуты");
+            }
+
+            // Строка клиента, которого прогон не проверял: так быть не должно, иначе его
+            // прежние строки, не попавшие в $current, задвоились бы.
+            if ($only !== null && !isset($only[$row['client_id']])) {
+                throw new RuntimeException("Строка автоаудита клиента {$row['client_id']}, которого прогон не проверял. Результаты прошлого прогона не тронуты");
             }
 
             $seen[$key] = true;
