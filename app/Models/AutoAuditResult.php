@@ -181,6 +181,12 @@ class AutoAuditResult extends Model
         return AutoAuditRunner::RULES[(int) $this->rule]['name'] ?? (string) $this->rule;
     }
 
+    /** Проверка внутри одной ОСВ (№14): второго числа и разницы нет, всё сказано в причине. */
+    public function sheetOnly(): bool
+    {
+        return AutoAuditRunner::sheetOnly((int) $this->rule);
+    }
+
     /** Номера проверок строки. У «нет документа» их может быть несколько: «1,3». */
     public function ruleNumbers(): array
     {

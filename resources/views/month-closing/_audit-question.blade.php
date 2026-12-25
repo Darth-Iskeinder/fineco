@@ -40,7 +40,7 @@
         <div class="font-medium text-slate-900">№{{ $number }} {{ AutoAuditRunner::RULES[$number]['name'] ?? '' }}</div>
     @endforeach
 
-    @if ($result->outcome === AutoAuditResult::MISMATCH)
+    @if ($result->outcome === AutoAuditResult::MISMATCH && !$result->sheetOnly())
         <div class="text-[13px] text-slate-500">
             В учёте (ОСВ) <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->left_value) }}</b>,
             в документе <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->right_value) }}</b>,

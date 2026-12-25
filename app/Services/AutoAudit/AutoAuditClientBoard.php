@@ -406,6 +406,10 @@ class AutoAuditClientBoard
         $touched = array_filter($tasks, fn (array $t) => $t['touchedAt'] && (!$this->checkedAt || $t['touchedAt']->gt($this->checkedAt)));
         $matched = array_filter($issues, fn (array $i) => in_array($i['turn'], [self::TURN_MATCHED, self::TURN_ACCEPTED], true));
 
+        // Проверка внутри одной ОСВ проходит и без второго документа. Пары она не заменяет:
+        // иначе месяц, где отчёта нет или пара не сложилась, стал бы зелёным из-за неё одной.
+        $pairs = array_filter($matched, fn (array $i) => !$i['result']->sheetOnly());
+
         $days = fn (string $turn) => max([0, ...array_column(array_filter($issues, fn (array $i) => $i['turn'] === $turn), 'days')]);
 
         $late = $overdue ? reset($overdue)['name'] . ': срок был ' . reset($overdue)['due']->format('d.m') : null;
@@ -441,8 +445,8 @@ class AutoAuditClientBoard
                 reset($open)['name'] . (reset($open)['due'] ? ': срок ' . reset($open)['due']->format('d.m') : ''),
                 null,
             ],
-            !$matched && !$this->bothSides($tasks) => [self::NOTHING, $this->onlySide($tasks), null],
-            !$matched => [self::UNVERIFIED, 'документы есть, а сверка не сложилась', null],
+            !$pairs && !$this->bothSides($tasks) => [self::NOTHING, $this->onlySide($tasks), null],
+            !$pairs => [self::UNVERIFIED, 'документы есть, а сверка не сложилась', null],
             default => [self::OK, self::count(count($matched), ['сверка сошлась', 'сверки сошлись', 'сверок сошлись']), null],
         };
 

@@ -412,6 +412,8 @@ class AutoAuditQuestions
             'left_value'    => $result->left_value,
             'right_value'   => $result->right_value,
             'difference'    => $result->difference,
+            // Проверка внутри одной ОСВ: сравнивать не с чем, окно показывает только остатки.
+            'sheet_only'    => $result->sheetOnly(),
             'reason'        => $result->reason,
             'days'          => $finding->daysOpen(),
             'fix_failed'    => $finding->fixDidNotHelp($result),

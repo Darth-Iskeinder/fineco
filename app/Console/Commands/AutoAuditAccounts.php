@@ -80,6 +80,12 @@ class AutoAuditAccounts extends Command
             return self::FAILURE;
         }
 
+        if (AutoAuditRunner::sheetOnly((int) $rule)) {
+            $this->error("У проверки №{$rule} набор счетов общий для всех фирм, задать свои нельзя.");
+
+            return self::FAILURE;
+        }
+
         return TenantContext::for($tenant, fn () => $this->rule($tenant, (int) $rule));
     }
 
@@ -94,7 +100,7 @@ class AutoAuditAccounts extends Command
             array_map(fn (int $number) => [
                 $number,
                 AutoAuditRunner::RULES[$number]['name'],
-                AutoAuditRunner::RULES[$number]['account'],
+                AutoAuditRunner::RULES[$number]['account'] ?? 'свой набор',
                 isset($own[$number]) ? implode(', ', $own[$number]['accounts']) : 'общий',
                 isset($own[$number]) ? trim(($own[$number]['by'] ?? '') . ', ' . ($own[$number]['at'] ?? ''), ', ') : '',
             ], array_keys(AutoAuditRunner::RULES)),

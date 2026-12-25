@@ -123,7 +123,7 @@
                         @foreach ($result->ruleNumbers() as $number)
                             <div class="text-[13px] text-slate-700">№{{ $number }} {{ \App\Services\AutoAudit\AutoAuditRunner::RULES[$number]['name'] ?? '' }}</div>
                         @endforeach
-                        @if ($result->outcome === \App\Models\AutoAuditResult::MISMATCH)
+                        @if ($result->outcome === \App\Models\AutoAuditResult::MISMATCH && !$result->sheetOnly())
                             <div class="text-[13px] text-slate-500">
                                 В учёте (ОСВ) <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->left_value, 2, ',', ' ') }}</b>,
                                 в документе <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->right_value, 2, ',', ' ') }}</b>,

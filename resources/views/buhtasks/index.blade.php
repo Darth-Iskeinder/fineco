@@ -1757,7 +1757,7 @@
                     {{-- Что случилось и что делать, простыми словами. Причина от проверки ниже мелко: в ней подробности. --}}
                     <div :class="auditModal.q.outcome === 'mismatch' ? 'bg-rose-50 text-rose-800' : 'bg-amber-50 text-amber-800'"
                          class="rounded-xl px-3 py-2" x-text="auditHeadline(auditModal.q)"></div>
-                    <p x-show="auditModal.q.reason" class="text-xs text-slate-400" x-text="auditModal.q.reason"></p>
+                    <p x-show="auditModal.q.reason && !(auditModal.q.sheet_only && auditModal.q.outcome === 'mismatch')" class="text-xs text-slate-400" x-text="auditModal.q.reason"></p>
 
                     {{-- Документы по видам. У филиальных отчётов строка на каждый филиал и их сумма:
                          ОСВ одна на компанию, с ней сверяется сумма филиалов. Кнопка у каждого файла
@@ -3456,6 +3456,10 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
                 return lacking.some(s => s.action === 'attach')
                     ? 'Похоже, не приложили ' + doc + ' ' + who + '. Добавьте файл кнопкой «Приложить», и после следующей проверки вопрос закроется сам.'
                     : 'Не хватает ' + ({ 'Форма 161': 'формы 161', 'Отчёт по ЕН': 'отчёта по ЕН' }[lacking[0].label] || lacking[0].label) + ' ' + who + ', здесь её не приложить. Если всё в порядке, напишите пару слов, руководитель увидит.';
+            }
+            if (q.outcome === 'mismatch' && q.sheet_only) {
+                return 'В ОСВ на конец месяца есть остатки, которых быть не должно: ' + q.reason
+                    + '. Исправьте в учёте и замените файл ОСВ. Если остаток верный, напишите, откуда он.';
             }
             if (q.outcome === 'mismatch') {
                 const diff = Number(q.left_value) - Number(q.right_value);

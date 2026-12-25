@@ -67,6 +67,15 @@ class BalanceSheetReader
         9 => 'сентябр', 10 => 'октябр', 11 => 'ноябр', 12 => 'декабр',
     ];
 
+    /** Поле для AutoAuditSources::read: не номер счёта, а остатки на конец, см. closingIssues. */
+    public const CLOSING_ISSUES = 'closing';
+
+    /** Счета денег: касса и банк. Их сальдо на конец не бывает меньше нуля. */
+    private const MONEY_ACCOUNTS = ['1110', '1120', '1210', '1220'];
+
+    /** Остаток до сома включительно ошибкой не считаем, как и разницу в остальных проверках. */
+    private const BALANCE_TOLERANCE = 1.00;
+
     /** Разобранные ведомости: путь к файлу => строки листа или отказ. */
     private array $tables = [];
 
@@ -89,30 +98,13 @@ class BalanceSheetReader
      */
     public function turnover(string $path, string $account, string $side = 'credit'): DocumentValue
     {
-        $rows = $this->table($path);
+        $sheet = $this->sheet($path);
 
-        if ($rows instanceof DocumentValue) {
-            return $rows;
+        if ($sheet instanceof DocumentValue) {
+            return $sheet;
         }
 
-        $head = $this->header($rows);
-
-        if (!str_contains($head, 'оборотно-сальдовая ведомость')) {
-            return DocumentValue::wrongDocument('Это не оборотно-сальдовая ведомость');
-        }
-
-        $period = $this->period($head);
-
-        if (!$period) {
-            // Годовая ведомость вместо месячной: период понятен, просто он не тот. Так и
-            // пишем, иначе человек читает «не разобрали» и думает, что сломалась система.
-            // На бою 24.09.2026 к сентябрьской задаче приложили ведомость за 2024 год.
-            if (preg_match('/ведомость\s+за\s+(\d{4})\s*г/u', $head, $m)) {
-                return DocumentValue::wrongDocument("Ведомость за {$m[1]} год, а нужна за месяц");
-            }
-
-            return DocumentValue::wrongDocument('В заголовке ведомости не разобрали период');
-        }
+        [$rows, $period] = $sheet;
 
         $column = $this->findTurnoverColumn($rows, $side);
 
@@ -184,6 +176,145 @@ class BalanceSheetReader
         }
 
         return DocumentValue::found($number, $trace, $period);
+    }
+
+    /**
+     * Остатки на конец периода, которых в ведомости быть не должно (проверка №14):
+     *   - 0000, вспомогательный счёт: любой остаток, по дебету или по кредиту;
+     *   - касса и банк (1110, 1120, 1210, 1220): отрицательный остаток. 1С печатает его
+     *     минусом в дебете или остатком в кредите, считаем оба вида;
+     *   - счета доходов и расходов, 6000-9999: любой остаток, месяц закрывает их в ноль.
+     *
+     * Сальдо на начало не смотрим: если счёт к концу месяца закрыт, исправлять уже нечего.
+     *
+     * Значение: сумма найденных остатков без знака, ноль если ведомость чистая. По ней
+     * прогон замечает, что остатки стали другими. Сами остатки словами в trace['остатки'].
+     */
+    public function closingIssues(string $path): DocumentValue
+    {
+        $sheet = $this->sheet($path);
+
+        if ($sheet instanceof DocumentValue) {
+            return $sheet;
+        }
+
+        [$rows, $period] = $sheet;
+
+        $trace   = ['период' => $period->label()];
+        $columns = $this->findClosingColumns($rows);
+
+        if ($columns === null) {
+            return DocumentValue::uncertain('В шапке ведомости не нашли колонки «Сальдо на конец периода»', $trace, $period);
+        }
+
+        $indicators = $this->hasIndicatorColumn($rows);
+        $accounts   = 0;
+        $total      = 0.0;
+        $issues     = [];
+        $unclear    = [];
+
+        foreach ($rows as $r => $row) {
+            $account = $this->accountCode($row);
+
+            if ($account === null || ($indicators && !$this->isAccountingRow($row))) {
+                continue;
+            }
+
+            $accounts++;
+            $isMoney = in_array($account, self::MONEY_ACCOUNTS, true);
+
+            if (!$isMoney && $account !== '0000' && !preg_match('/^[6-9]/', $account)) {
+                continue;
+            }
+
+            $balance = [];
+
+            foreach ($columns as $side => $column) {
+                $raw            = trim((string) ($row[$column] ?? ''));
+                $balance[$side] = $raw === '' ? 0.0 : $this->toNumber($row[$column]);
+
+                // Содержимое есть, а числа не вышло: нулём его не считаем.
+                if ($balance[$side] === null) {
+                    $unclear[] = "Не разобрали сальдо на конец по счёту {$account}: в ячейке "
+                        . $this->columnLetter($column) . ($r + 1) . " «{$raw}»";
+                }
+            }
+
+            if (in_array(null, $balance, true)) {
+                continue;
+            }
+
+            if ($isMoney) {
+                $net = round($balance['debit'] - $balance['credit'], 2);
+
+                if ($net < -self::BALANCE_TOLERANCE) {
+                    $issues[] = "{$account}: отрицательный остаток " . $this->money($net);
+                    $total   += abs($net);
+                }
+
+                continue;
+            }
+
+            foreach (['debit' => 'по дебету', 'credit' => 'по кредиту'] as $side => $label) {
+                if (abs($balance[$side]) > self::BALANCE_TOLERANCE) {
+                    $issues[] = "{$account}: остаток " . $this->money($balance[$side]) . " {$label}";
+                    $total   += abs($balance[$side]);
+                }
+            }
+        }
+
+        // Ошибок не нашли, но и ведомость прочли не всю: «чисто» было бы выдумкой. Когда
+        // ошибка найдена, она остаётся ошибкой, что бы ни стояло в непрочитанном.
+        if (!$issues) {
+            if ($this->partial[$path] ?? false) {
+                $unclear[] = 'Часть страниц ведомости без текста: какие на них остатки, неизвестно';
+            }
+
+            if (!$accounts) {
+                $unclear[] = 'В ведомости не нашли ни одного счёта';
+            }
+
+            if ($unclear) {
+                return DocumentValue::uncertain(implode('. ', $unclear), $trace, $period);
+            }
+        }
+
+        return DocumentValue::found(round($total, 2), $trace + ['остатки' => $issues, 'не разобрано' => $unclear], $period);
+    }
+
+    /**
+     * Строки ведомости и её период, или отказ: не та форма, не разобрали период, не открылся.
+     *
+     * @return array{0: array, 1: DocumentPeriod}|DocumentValue
+     */
+    private function sheet(string $path): array|DocumentValue
+    {
+        $rows = $this->table($path);
+
+        if ($rows instanceof DocumentValue) {
+            return $rows;
+        }
+
+        $head = $this->header($rows);
+
+        if (!str_contains($head, 'оборотно-сальдовая ведомость')) {
+            return DocumentValue::wrongDocument('Это не оборотно-сальдовая ведомость');
+        }
+
+        $period = $this->period($head);
+
+        if (!$period) {
+            // Годовая ведомость вместо месячной: период понятен, просто он не тот. Так и
+            // пишем, иначе человек читает «не разобрали» и думает, что сломалась система.
+            // На бою 24.09.2026 к сентябрьской задаче приложили ведомость за 2024 год.
+            if (preg_match('/ведомость\s+за\s+(\d{4})\s*г/u', $head, $m)) {
+                return DocumentValue::wrongDocument("Ведомость за {$m[1]} год, а нужна за месяц");
+            }
+
+            return DocumentValue::wrongDocument('В заголовке ведомости не разобрали период');
+        }
+
+        return [$rows, $period];
     }
 
     /**
@@ -457,6 +588,68 @@ class BalanceSheetReader
         }
 
         return null;
+    }
+
+    /**
+     * Колонки «Сальдо на конец периода»: дебет и кредит.
+     *
+     * Дебет ищем первым, кредит только правее него. В PDF заголовок может начаться чуть
+     * левее своей колонки и накрыть «Кредит» оборотов: тогда первым под ним стоял бы он.
+     *
+     * @return array{debit: int, credit: int}|null
+     */
+    private function findClosingColumns(array $rows): ?array
+    {
+        foreach (array_slice($rows, 0, self::HEADER_SCAN_ROWS, true) as $r => $top) {
+            $carried = '';
+            $debit   = null;
+
+            foreach ($top as $c => $cell) {
+                $text = mb_strtolower(trim((string) $cell));
+
+                if ($text !== '') {
+                    $carried = $text;
+                }
+
+                if (!str_contains($carried, 'сальдо на конец')) {
+                    continue;
+                }
+
+                for ($below = $r + 1; $below <= $r + self::HEADER_LEVEL_GAP; $below++) {
+                    $lower = mb_strtolower(trim((string) ($rows[$below][$c] ?? '')));
+
+                    if ($debit === null && $lower === 'дебет') {
+                        $debit = $c;
+                    } elseif ($debit !== null && $lower === 'кредит') {
+                        return ['debit' => $debit, 'credit' => $c];
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Четырёхзначный счёт строки, или null: подстрока, субсчёт, итог, шапка. Субсчета не
+     * берём, их остатки уже в строке счёта.
+     *
+     * Вспомогательный счёт в Excel бывает числом, и от «0000» остаётся ноль: он тоже «0000».
+     */
+    private function accountCode(array $row): ?string
+    {
+        $first = trim((string) ($row[0] ?? ''));
+
+        if (preg_match('/^0+(?=[,\s]|$)/u', $first)) {
+            return '0000';
+        }
+
+        return preg_match('/^\d{4}(?=[,\s]|$)/u', $first, $m) ? $m[0] : null;
+    }
+
+    private function money(float $value): string
+    {
+        return number_format($value, 2, ',', ' ');
     }
 
     /**

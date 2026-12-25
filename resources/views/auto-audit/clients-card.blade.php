@@ -132,7 +132,7 @@
                         <div class="text-[13px] text-slate-500">
                             {{ AutoAuditResult::LABELS[$result->outcome] ?? $result->outcome }}@if ($quarter), {{ $result->periodLabel() }}@endif
                         </div>
-                        @if ($result->outcome === AutoAuditResult::MISMATCH)
+                        @if ($result->outcome === AutoAuditResult::MISMATCH && !$result->sheetOnly())
                             <div class="text-[13px] text-slate-500">
                                 В учёте (ОСВ) <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->left_value) }}</b>,
                                 в документе <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->right_value) }}</b>,
@@ -269,7 +269,7 @@
                         <div>
                             <div class="font-medium text-slate-900">№{{ $result->rule }} {{ $result->ruleName() }}</div>
                             @if ($issue['turn'] === Board::TURN_ACCEPTED)
-                                <div class="text-[13px] text-slate-500">Разница {{ $money($result->difference) }}, объяснение принято</div>
+                                <div class="text-[13px] text-slate-500">{{ $result->sheetOnly() ? $result->reason : 'Разница ' . $money($result->difference) }}, объяснение принято</div>
                             @endif
                             @if ($quarter)
                                 <div class="text-[13px] text-slate-500">{{ $result->periodLabel() }}</div>

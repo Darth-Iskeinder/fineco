@@ -60,6 +60,8 @@ class AutoAuditSettingsController extends Controller
     {
         abort_unless(self::allowed(), 404);
         abort_unless(isset(AutoAuditRunner::RULES[$rule]), 404);
+        // Набор счетов общий для всех фирм, менять у этой проверки нечего.
+        abort_if(AutoAuditRunner::sheetOnly($rule), 404);
 
         $tenant = Tenant::findOrFail(TenantContext::id());
 
@@ -145,7 +147,7 @@ class AutoAuditSettingsController extends Controller
         foreach (AutoAuditRunner::RULES as $number => $rule) {
             // Проверка идёт, только если в фирме отмечены оба её БП: ведомость и второй документ.
             $missing = array_values(array_filter(
-                ['osv', $rule['document']],
+                array_unique(['osv', $rule['document']]),
                 fn (string $side) => !in_array(AutoAuditSources::SIDES[$side]['ref'], $marked),
             ));
 

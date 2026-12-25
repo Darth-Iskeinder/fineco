@@ -98,8 +98,11 @@ class AutoAuditRunner
      * tax_systems: коды режимов налогообложения из карточки клиента, при которых проверка
      *            идёт; нет ключа = любой режим. Клиент без режима такую проверку не проходит.
      *
-     * Все проверки берут обороты, поэтому ведомости за квартал складываются. У будущих
-     * проверок по сальдо так нельзя: там нужен последний месяц.
+     * Проверки с парой документов берут обороты, поэтому ведомости за квартал складываются.
+     * У проверок по сальдо так нельзя.
+     *
+     * Проверка внутри одной ведомости (№14): document = 'osv', account = null. Второго
+     * документа и своих счетов у неё нет, см. sheetOnly и checkSheet.
      *
      * У №4 в таблице правил стоит счёт 3510, но в ведомостях фирм его нет вовсе: зарплата
      * на 3520 «Начисленная заработная плата». На боевых парах за июль 2026 оборот 3520
@@ -182,7 +185,24 @@ class AutoAuditRunner
             'from'        => '2026-12',
             'tax_systems' => self::TAX_SYSTEMS_USN_OSN,
         ],
+        // Строка 14 таблицы правил, 24.12.2026. Только сальдо на конец периода (решил
+        // Искендер), на начало не смотрим. Режим любой: ведомость есть, значит учёт ведут.
+        14 => [
+            'name'      => 'В учёте нет необъяснённых остатков и отрицательных денег',
+            'hint'      => 'ОСВ, сальдо на конец периода: на 0000 нет остатка ни по дебету, ни по кредиту; касса 1110, 1120 и банк 1210, 1220 не в минусе; счета доходов и расходов 6000-9999 закрыты в ноль',
+            'account'   => null,
+            'document'  => 'osv',
+            'field'     => BalanceSheetReader::CLOSING_ISSUES,
+            'method'    => null,
+            'from'      => '2026-12',
+        ],
     ];
+
+    /** Проверка внутри одной ведомости: второго документа нет, сравнивать не с чем. */
+    public static function sheetOnly(int $rule): bool
+    {
+        return (self::RULES[$rule]['document'] ?? null) === 'osv';
+    }
 
     /**
      * Коды режимов УСН и ОСН в справочнике режимов (tax_systems.code). Справочник общий для
@@ -210,10 +230,16 @@ class AutoAuditRunner
      * Счета ОСВ, которые проверка берёт в этой фирме: свои, если фирме их задали, иначе
      * общий счёт правила.
      *
+     * У проверки внутри одной ведомости набор счетов зашит в читалке: пустой список.
+     *
      * @return string[]
      */
     public static function accountsFor(int $rule, ?Tenant $tenant): array
     {
+        if (self::sheetOnly($rule)) {
+            return [];
+        }
+
         return $tenant?->autoAuditAccounts()[$rule]['accounts'] ?? [self::RULES[$rule]['account']];
     }
 
@@ -224,6 +250,10 @@ class AutoAuditRunner
     public static function hintFor(int $rule, ?Tenant $tenant): string
     {
         $default = self::RULES[$rule]['account'];
+
+        if ($default === null) {
+            return self::RULES[$rule]['hint'];
+        }
 
         return str_replace(
             'ОСВ: ' . $default,
@@ -601,6 +631,12 @@ class AutoAuditRunner
         $logs = [];
 
         foreach ($rules as $number => $rule) {
+            if (self::sheetOnly($number)) {
+                array_push($rows, ...$this->checkSheet($client, $number, $rule, $documents['osv']));
+
+                continue;
+            }
+
             $side = $rule['document'];
 
             $logs[$side] ??= $this->sources->taskLogs($client, $services[$side]);
@@ -990,6 +1026,79 @@ class AutoAuditRunner
         $reasons = array_unique(array_filter(array_map(fn (array $source) => $source['reason'] ?? null, $sources)));
 
         return count($reasons) === 1 ? reset($reasons) : null;
+    }
+
+    /**
+     * Проверка внутри одной ведомости (№14): строка на каждый месяц, за который она есть.
+     *
+     * left_value это сумма ошибочных остатков, у чистой ведомости ноль. Второго числа и
+     * разницы нет. Сумма нужна не только человеку: по ней прогон видит, что остатки стали
+     * другими, и принятое объяснение прошлых остатков новые не прикроет (sameVerdict).
+     *
+     * Ведомость, закрытая как нулевая, сюда не попадает: ноль заявлен по оборотам, а
+     * остатков без файла не видно.
+     */
+    private function checkSheet(Client $client, int $number, array $rule, Collection $documents): array
+    {
+        $periods = [];   // подпись периода => период, прочитанное и источники, последний файл первым
+
+        foreach ($documents as [$log, $document]) {
+            $value = $this->sources->read($client, 'osv', $rule['field'], $document);
+
+            if (!$value->period) {
+                continue;
+            }
+
+            $label = $value->period->label();
+            $periods[$label]['period']    = $value->period;
+            $periods[$label]['values'][]  = $value;
+            // Сумма остатков рядом с именем файла читалась бы как оборот: не показываем.
+            $periods[$label]['sources'][] = array_merge(
+                $this->sources->source('osv', $log, $document, $value),
+                ['value' => null, 'reason' => null],
+            );
+        }
+
+        $rows = [];
+
+        foreach ($periods as $entry) {
+            $value  = $entry['values'][0];
+            $issues = $value->trace['остатки'] ?? [];
+            $notes  = [...$issues, ...($value->trace['не разобрано'] ?? [])];
+
+            if (count($entry['values']) > 1) {
+                $notes[] = sprintf('Ведомостей за %s: %d, взята последняя', $entry['period']->title(), count($entry['values']));
+            }
+
+            if ($value->period->printedTo) {
+                $notes[] = sprintf(
+                    'ОСВ за %s сформирована по %s, а не до конца месяца',
+                    $entry['period']->title(),
+                    $value->period->printedTo->format('d.m.Y'),
+                );
+            }
+
+            [$outcome, $reason] = match (true) {
+                !$value->isFound() => [AutoAuditResult::UNVERIFIED, 'Не удалось проверить: ' . $value->reason],
+                (bool) $issues     => [AutoAuditResult::MISMATCH, implode('. ', $notes)],
+                default            => [AutoAuditResult::MATCHED, $notes ? implode('. ', $notes) : null],
+            };
+
+            $rows[] = [
+                'client_id'   => $client->id,
+                'rule'        => (string) $number,
+                'period_from' => $entry['period']->from->toDateString(),
+                'period_to'   => $entry['period']->to->toDateString(),
+                'outcome'     => $outcome,
+                'left_value'  => $value->isFound() ? $value->value : null,
+                'right_value' => null,
+                'difference'  => null,
+                'reason'      => $reason,
+                'sources'     => $entry['sources'],
+            ];
+        }
+
+        return $rows;
     }
 
     private function checkRule(

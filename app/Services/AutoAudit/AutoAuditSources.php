@@ -220,7 +220,7 @@ class AutoAuditSources
     /**
      * Одно число из документа клиента.
      *
-     * @param string $field для ОСВ номер счёта, для второго документа его поле
+     * @param string $field для ОСВ номер счёта или BalanceSheetReader::CLOSING_ISSUES, для второго документа его поле
      */
     public function read(Client $client, string $side, string $field, BuhTaskDocument $document): DocumentValue
     {
@@ -368,7 +368,9 @@ class AutoAuditSources
     {
         try {
             $value = match ($side) {
-                'osv'  => $this->balanceSheet->turnover($path, $field, 'credit'),
+                'osv'  => $field === BalanceSheetReader::CLOSING_ISSUES
+                    ? $this->balanceSheet->closingIssues($path)
+                    : $this->balanceSheet->turnover($path, $field, 'credit'),
                 'tax'  => $field === 'tax' ? $this->taxReport->totalTax($path) : $this->taxReport->taxableBase($path),
                 'f161' => $this->form161->read($path, $field),
                 'esf'  => $this->esfRegistry->sales($path),

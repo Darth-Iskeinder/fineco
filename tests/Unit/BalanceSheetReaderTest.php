@@ -894,4 +894,108 @@ class BalanceSheetReaderTest extends TestCase
 
         $this->assertSame(1, $layer->calls);
     }
+
+    // --- Остатки на конец периода, проверка №14 ------------------------------------------
+
+    /**
+     * Ведомость с сальдо: счёт => [дебет на начало, дебет на конец, кредит на конец].
+     */
+    private function closing(array $accounts, bool $withClosingColumns = true): DocumentValue
+    {
+        $book  = new Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $sheet->fromArray([
+            ['Общество "Тест"'],
+            ['Оборотно-сальдовая ведомость за Декабрь 2026 г.'],
+            [],
+            ['Счет', 'Показатели', 'Сальдо на начало периода', null, 'Обороты за период', null, null, $withClosingColumns ? 'Сальдо на конец периода' : null],
+            [null, 'БУ', 'Дебет', 'Кредит', 'Дебет', 'Кредит', null, 'Дебет', 'Кредит'],
+        ]);
+
+        $r = 6;
+
+        foreach ($accounts as $name => [$opening, $debit, $credit]) {
+            $sheet->setCellValueExplicit("A{$r}", (string) $name, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $sheet->setCellValue("B{$r}", $name === 'Вал.' ? 'Вал.' : 'БУ');
+            $sheet->setCellValue("C{$r}", $opening);
+            $sheet->setCellValue("E{$r}", 700);
+            $sheet->setCellValue("F{$r}", 700);
+            $sheet->setCellValue("H{$r}", $debit);
+            $sheet->setCellValue("I{$r}", $credit);
+            $r++;
+        }
+
+        $path = tempnam(sys_get_temp_dir(), 'osv') . '.xlsx';
+        (new Xlsx($book))->save($path);
+        $book->disconnectWorksheets();
+
+        try {
+            return $this->reader()->closingIssues($path);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function test_clean_closing_balances(): void
+    {
+        $value = $this->closing([
+            '0000, Вспомогательный' => [500, null, null],   // на начало был, к концу закрыт
+            '1110, Касса'           => [null, 100, null],
+            '3410, Единый налог'    => [null, null, -8101.68],   // не из списка
+            '6110, Выручка'         => [300, null, null],
+            '8010, Зарплата'        => [null, 0.5, null],   // меньше сома
+            'Итого'                 => [null, 999, 999],
+        ]);
+
+        $this->assertTrue($value->isFound());
+        $this->assertSame(0.0, $value->value);
+        $this->assertSame([], $value->trace['остатки']);
+    }
+
+    public function test_closing_balance_on_auxiliary_account_on_either_side(): void
+    {
+        $this->assertSame(['0000: остаток 323 943,59 по дебету'], $this->closing(['0000, Вспомогательный' => [null, 323943.59, null]])->trace['остатки']);
+        $this->assertSame(['0000: остаток 4 087,89 по кредиту'], $this->closing(['0000' => [null, null, 4087.89]])->trace['остатки']);
+        $this->assertSame(['0000: остаток -20,00 по дебету'], $this->closing(['0000' => [null, -20, null]])->trace['остатки']);
+    }
+
+    public function test_negative_money_is_found_in_both_printed_forms(): void
+    {
+        $value = $this->closing([
+            '1110, Касса'    => [null, -5000, null],
+            '1120, Валюта'   => [null, 10, null],
+            'USD'            => [null, -77, null],   // валютная подстрока, не счёт
+            '1210, Банк'     => [null, null, 250.5],
+            '1210.1, Субсчёт' => [null, -9, null],
+            '1410, Дебиторы' => [null, -9, null],
+        ]);
+
+        $this->assertSame(['1110: отрицательный остаток -5 000,00', '1210: отрицательный остаток -250,50'], $value->trace['остатки']);
+        $this->assertSame(5250.5, $value->value);
+    }
+
+    public function test_income_and_expense_accounts_must_be_closed(): void
+    {
+        $value = $this->closing([
+            '5999, Свод'    => [null, 5, null],
+            '6110, Выручка' => [null, null, 100],
+            '7110, Затраты' => [null, 40, null],
+            '8010, Расходы' => [null, 3, null],
+            '9910, Налог'   => [null, 2, null],
+        ]);
+
+        $this->assertSame(['6110', '7110', '8010', '9910'], array_map(fn ($i) => substr($i, 0, 4), $value->trace['остатки']));
+    }
+
+    public function test_unreadable_closing_balance_is_never_clean(): void
+    {
+        $this->assertSame(DocumentValue::UNCERTAIN, $this->closing(['0000' => [null, 'см. ниже', null]])->status);
+        $this->assertSame(DocumentValue::UNCERTAIN, $this->closing(['0000' => [null, null, null]], false)->status);
+        $this->assertSame(DocumentValue::UNCERTAIN, $this->closing(['Итого' => [null, 1, 1]])->status);
+
+        // Найденная ошибка остаётся ошибкой, непонятное дописано рядом.
+        $mixed = $this->closing(['0000' => [null, 50, null], '6110' => [null, '?', null]]);
+        $this->assertTrue($mixed->isFound());
+        $this->assertCount(1, $mixed->trace['не разобрано']);
+    }
 }
