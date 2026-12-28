@@ -635,10 +635,10 @@
             <table class="min-w-full">
                 <thead>
                     <tr class="bg-slate-50/80 border-b border-slate-200/50">
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             №
                         </th>
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             <button type="button" @click="toggleSort('name')"
                                     class="group inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700 transition-colors select-none">
                                 Название
@@ -652,13 +652,13 @@
                                 </span>
                             </button>
                         </th>
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                            ИНН
-                        </th>
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                            {{-- Номер компании живёт второй строкой под ИНН: отдельная колонка
+                                 не помещалась на ноутбуке. Сортировка по нему осталась здесь. --}}
+                            <div>ИНН</div>
                             <button type="button" @click="toggleSort('company_number')"
                                     class="group inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700 transition-colors select-none">
-                                Номер компании
+                                № компании
                                 <span class="flex flex-col -space-y-1">
                                     <svg class="w-2.5 h-2.5" :class="sortBy === 'company_number' && sortDir === 'asc' ? 'text-indigo-600' : 'text-slate-300 group-hover:text-slate-400'" fill="currentColor" viewBox="0 0 20 20">
                                         <path d="M10 5l4 5H6l4-5z" />
@@ -669,15 +669,15 @@
                                 </span>
                             </button>
                         </th>
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             СНО
                         </th>
                         {{-- НА УДАЛЕНИЕ (17.12.2026): колонка тарифа скрыта, возвращать вместе с <th>/<td> парой.
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             Тарифный план
                         </th>
                         --}}
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             <button type="button" @click="toggleSort('responsible')"
                                     class="group inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700 transition-colors select-none">
                                 Ответственный
@@ -691,10 +691,12 @@
                                 </span>
                             </button>
                         </th>
-                        <th scope="col" class="px-6 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        <th scope="col" class="px-3 py-4 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">
                             Статус
                         </th>
-                        <th scope="col" class="relative px-6 py-4">
+                        {{-- Кнопки закреплены справа: на узком экране таблица прокручивается вбок,
+                             а «Редактировать» остаётся на виду. Фон непрозрачный, под ним едут колонки. --}}
+                        <th scope="col" class="sticky right-0 z-20 px-3 py-4 bg-slate-50" style="box-shadow: -8px 0 8px -8px rgba(15, 23, 42, .10)">
                             <span class="sr-only">Действия</span>
                         </th>
                     </tr>
@@ -703,14 +705,14 @@
                     {{-- Номер — порядковый в текущем показе: при сортировке он остаётся
                          сверху вниз 1, 2, 3, а не привязан к клиенту. --}}
                     <template x-for="(client, index) in sortedClients" :key="client.id">
-                        <tr class="hover:bg-slate-50/50 transition-colors duration-150">
-                            <td class="px-6 py-4 whitespace-nowrap">
+                        <tr class="bg-white hover:bg-slate-50 transition-colors duration-150">
+                            <td class="px-3 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-400 tabular-nums" x-text="index + 1"></div>
                             </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
+                            <td class="px-3 py-4 min-w-[16rem]">
                                 <div class="flex items-center gap-2">
                                     <a :href="'/clients/' + client.id" class="flex items-center group">
-                                        <div class="w-9 h-9 bg-gradient-to-br from-emerald-100 to-teal-100 rounded-xl flex items-center justify-center mr-3">
+                                        <div class="w-9 h-9 flex-shrink-0 bg-gradient-to-br from-emerald-100 to-teal-100 rounded-xl flex items-center justify-center mr-3">
                                             <span class="text-sm font-semibold text-teal-600" x-text="client.name.charAt(0)"></span>
                                         </div>
                                         <div>
@@ -726,7 +728,7 @@
                                     <a x-show="client.estimate_items_count > 0"
                                        :href="'/clients/' + client.id + '/estimate/edit'"
                                        :title="'Открыть смету — позиций: ' + client.estimate_items_count"
-                                       class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800 transition-colors">
+                                       class="inline-flex flex-shrink-0 items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800 transition-colors">
                                         <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                                         </svg>
@@ -734,24 +736,23 @@
                                     </a>
                                 </div>
                             </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
+                            <td class="px-3 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-600 font-mono" x-text="client.inn"></div>
+                                <div x-show="client.company_number" title="Номер компании"
+                                     class="text-xs text-slate-400 font-mono tabular-nums" x-text="'№ ' + client.company_number"></div>
                             </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
-                                <div class="text-sm text-slate-600 font-mono tabular-nums" x-text="client.company_number ?? '—'"></div>
-                            </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
+                            <td class="px-3 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-600" x-text="client.tax_system_name"></div>
                             </td>
                             {{-- НА УДАЛЕНИЕ (17.12.2026): колонка тарифа скрыта, возвращать вместе с <th>/<td> парой.
-                            <td class="px-6 py-4 whitespace-nowrap">
+                            <td class="px-3 py-4 whitespace-nowrap">
                                 <div class="text-sm text-slate-600" x-text="client.tariff_name"></div>
                             </td>
                             --}}
-                            <td class="px-6 py-4">
-                                <div class="text-sm text-slate-600 max-w-[200px] truncate" x-text="client.responsible_name" :title="client.responsible_name"></div>
+                            <td class="px-3 py-4">
+                                <div class="text-sm text-slate-600 max-w-[160px] truncate" x-text="client.responsible_name" :title="client.responsible_name"></div>
                             </td>
-                            <td class="px-6 py-4 whitespace-nowrap">
+                            <td class="px-3 py-4 whitespace-nowrap">
                                 <!-- Статус клиента, тот же, что в карточке: менять его можно только там.
                                      Пока рядом жил тумблер «Активный клиент», список показывал «Неактивен»,
                                      а карточка того же клиента — «Активен». -->
@@ -766,7 +767,7 @@
                                     Неактивен
                                 </span>
                             </td>
-                            <td class="px-6 py-4 whitespace-nowrap text-right">
+                            <td class="sticky right-0 z-10 px-3 py-4 whitespace-nowrap text-right bg-inherit" style="box-shadow: -8px 0 8px -8px rgba(15, 23, 42, .10)">
                                 <div class="flex items-center justify-end gap-1">
                                     <a :href="'/clients/' + client.id"
                                        class="inline-flex items-center p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all duration-150"
