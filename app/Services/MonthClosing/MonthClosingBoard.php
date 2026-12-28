@@ -12,6 +12,7 @@ use App\Models\Service;
 use App\Models\Tenant;
 use App\Services\AutoAudit\AutoAuditClientBoard;
 use App\Services\AutoAudit\AutoAuditSources;
+use App\Services\Dashboard\SlotLog;
 use App\Support\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
@@ -306,6 +307,13 @@ class MonthClosingBoard
             $itemFrom = $item->tasksStartFrom()?->max($from) ?? $from;
             $itemTo   = $item->tasksEndAt()?->min($to) ?? $to;
 
+            // Рабочий период самого БП, как в БухЗадачнике и на дашборде: до начала и после
+            // архивации задач нет. Без этого месяц ждал задач, которых у бухгалтера нет на
+            // экране (Элиенс, архивный «Актуальный реестр», 28.12.2026).
+            [$bpFrom, $bpTo] = $service->workPeriod();
+            $itemFrom = $bpFrom?->max($itemFrom) ?? $itemFrom;
+            $itemTo   = $bpTo?->min($itemTo) ?? $itemTo;
+
             if ($itemFrom->gt($itemTo)) {
                 continue;
             }
@@ -318,8 +326,17 @@ class MonthClosingBoard
             foreach ($dues as $date => $due) {
                 // Недельных в месяце несколько, их различает дата. У помесячных дата в журнале
                 // бывает, а бывает и нет: тогда ищем по месяцу (как дашборд).
-                $log = $logs['byDate']["{$item->id}:{$date}"]
-                    ?? ($weekly ? null : ($logs['byMonth']["{$item->id}:{$due->year}:{$due->month}"] ?? null));
+                $log   = $logs['byDate']["{$item->id}:{$date}"] ?? null;
+                $month = $weekly ? null : ($logs['byMonth']["{$item->id}:{$due->year}:{$due->month}"] ?? null);
+
+                // Записи две: с датой и без. Главная та, что продвинулась дальше, вторая
+                // это та же задача, отдельной строкой она не идёт.
+                if ($log && $month && !$month->due_date && $month->id !== $log->id) {
+                    $used[$log->id] = true;
+                    $log = $month;
+                }
+
+                $log ??= $month;
 
                 if ($log && isset($used[$log->id])) {
                     $log = null;
@@ -337,10 +354,18 @@ class MonthClosingBoard
         // этой дате уже обрезаны, а поздняя запись (счёт ушедшему клиенту, ШД Айсу 02.10.2026)
         // создавала бы месяц, которого у клиента не было.
         $end = $client->serviceEndsAt();
+        // Начатая и брошенная запись за месяц до старта задач клиента тоже не в счёт:
+        // БухЗадачник её не показывает, закрыть её негде (ИНАМ, 28.12.2026). Сданная
+        // работа за такой месяц остаётся.
+        $fromIdx = $from->year * 12 + $from->month;
 
         foreach ($items as $item) {
             foreach ($logs['byItem'][$item->id] ?? [] as $log) {
                 if ($end && CarbonImmutable::create((int) $log->year, (int) $log->month, 1)->gt($end)) {
+                    continue;
+                }
+
+                if (!in_array($log->status, ['completed', 'review'], true) && $log->year * 12 + $log->month < $fromIdx) {
                     continue;
                 }
 
@@ -433,7 +458,8 @@ class MonthClosingBoard
 
     /**
      * Журналы задач окна тремя указателями. «Передана» не в счёт: задачу делает другой.
-     * Если на один слот журналов несколько, берём последний, как дашборд.
+     * Если на один слот журналов несколько, главный выбирает общее правило SlotLog: закрытая
+     * задача важнее повторной записи на паузе (Элиенс и Дипмаркет, 28.12.2026).
      *
      * @return array{byDate: array, byMonth: array, byItem: array}
      */
@@ -454,19 +480,22 @@ class MonthClosingBoard
                 ->orWhere(fn (Builder $q) => $q->where('year', $to->year)->where('month', '<=', $to->month)))
             ->orderBy('id')
             ->toBase()
-            ->get(['id', 'estimate_item_id', 'employee_id', 'year', 'month', 'due_date', 'status']);
+            ->get(['id', 'estimate_item_id', 'employee_id', 'year', 'month', 'due_date', 'status', 'completed_at']);
 
-        $logs = $empty;
+        $logs   = $empty;
+        $better = fn (?object $old, object $new) => $old === null || SlotLog::betterRow((array) $new, (array) $old) ? $new : $old;
 
         foreach ($rows as $log) {
             if ($log->due_date) {
-                $logs['byDate'][$log->estimate_item_id . ':' . substr((string) $log->due_date, 0, 10)] = $log;
+                $key = $log->estimate_item_id . ':' . substr((string) $log->due_date, 0, 10);
+                $logs['byDate'][$key] = $better($logs['byDate'][$key] ?? null, $log);
             }
 
-            $logs['byMonth']["{$log->estimate_item_id}:{$log->year}:{$log->month}"] = $log;
+            $key = "{$log->estimate_item_id}:{$log->year}:{$log->month}";
+            $logs['byMonth'][$key] = $better($logs['byMonth'][$key] ?? null, $log);
         }
 
-        // Для «сирот» берём только последний журнал слота, иначе старый журнал того же
+        // Для «сирот» берём только главный журнал слота, иначе второй журнал того же
         // месяца встал бы отдельной задачей.
         foreach ([...array_values($logs['byMonth']), ...array_values($logs['byDate'])] as $log) {
             $logs['byItem'][$log->estimate_item_id][$log->id] = $log;

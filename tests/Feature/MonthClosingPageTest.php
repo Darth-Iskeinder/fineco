@@ -592,6 +592,69 @@ class MonthClosingPageTest extends TestCase
         $this->assertSame(MonthClosingBoard::NONE, $this->tableStatusOf($client, '2026-09'));
     }
 
+    /** БП убрали в архив или он ещё не начал действовать: БухЗадачник задач не даёт, не ждём и мы. */
+    public function test_archived_or_not_yet_started_bp_is_not_awaited(): void
+    {
+        $client = $this->client();
+        $this->task($client, $this->item($client, $this->bank), 8, 'completed');
+        $this->task($client, $client->estimates()->first()->items()->first(), 10, 'completed');
+
+        $archived = $this->service('Реестр работников');
+        $archived->forceFill(['archived_at' => '2026-08-31'])->save();
+        $archivedItem = $this->item($client, $archived);
+
+        $fresh = $this->service('Сверка с реестром ЭСФ');
+        $fresh->forceFill(['active_from' => '2026-09-01'])->save();
+        $freshItem = $this->item($client, $fresh);
+
+        // Июль: архивный БП ещё работал, его задачу за август ждём, новый БП ещё нет.
+        $july = array_column(array_filter($this->cell($client, '2026-07')['tasks'], fn ($t) => !$t['done']), 'name');
+        $this->assertSame([$archivedItem->name], $july);
+
+        // Сентябрь: наоборот.
+        $september = array_column(array_filter($this->cell($client, '2026-09')['tasks'], fn ($t) => !$t['done']), 'name');
+        $this->assertSame([$freshItem->name], $september);
+    }
+
+    /** Задачу закрыл один, а другой позже нажал «Старт»: закрытая запись главнее. */
+    public function test_finished_log_wins_over_a_later_paused_one(): void
+    {
+        $client = $this->client();
+        $item   = $this->item($client, $this->bank);
+        $this->task($client, $item, 10, 'completed');
+        $this->task($client, $item, 10, 'paused')->update(['employee_id' => $this->employee(Role::ACCOUNTANT)->id]);
+
+        $this->assertSame(MonthClosingBoard::CLOSED, $this->statusOf($client, '2026-09'));
+        $this->assertSame(MonthClosingBoard::CLOSED, $this->tableStatusOf($client, '2026-09'));
+        $this->assertCount(1, $this->cell($client, '2026-09')['tasks']);
+
+        // То же, если у брошенной записи проставлен срок.
+        $this->task($client, $item, 9, 'completed');
+        $this->task($client, $item, 9, 'paused')->update([
+            'employee_id' => $this->employee(Role::ACCOUNTANT)->id, 'due_date' => '2026-09-05',
+        ]);
+        $this->assertSame(MonthClosingBoard::CLOSED, $this->statusOf($client, '2026-08'));
+        $this->assertCount(1, $this->cell($client, '2026-08')['tasks']);
+    }
+
+    /** Брошенная запись за месяц до старта сметы месяц не держит, сданная работа видна. */
+    public function test_unfinished_log_before_the_estimate_start_does_not_count(): void
+    {
+        $client = $this->client();
+        $item   = $this->item($client, $this->bank);
+        Estimate::where('client_id', $client->id)->update(['created_at' => '2026-08-31 11:00:00']);
+
+        $log = $this->task($client, $item, 8, 'paused');
+        $this->assertSame(MonthClosingBoard::NONE, $this->statusOf($client, '2026-07'));
+
+        $log->update(['status' => 'completed']);
+        $this->assertSame(MonthClosingBoard::CLOSED, $this->statusOf($client, '2026-07'));
+
+        // Начатую после старта ждём как раньше.
+        $this->task($client, $item, 9, 'paused');
+        $this->assertSame(MonthClosingBoard::OVERDUE, $this->statusOf($client, '2026-08'));
+    }
+
     // ── Чей месяц ─────────────────────────────────────────────────────────
 
     public function test_responsible_change_is_recorded(): void
