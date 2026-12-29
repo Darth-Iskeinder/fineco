@@ -46,7 +46,7 @@ class EsfRegistryReaderTest extends TestCase
         $this->assertSame('сентябрь 2026', $value->period->title());
     }
 
-    /** Для №16: авансы под продажами складываются со знаком, строка без вида не аванс. */
+    /** Для №16: авансы под продажами прибавляются, даже если они с минусом, строка без вида не аванс. */
     public function test_sales_with_advances(): void
     {
         $file = $this->registry(1, [
@@ -59,8 +59,8 @@ class EsfRegistryReaderTest extends TestCase
         $reader = new EsfRegistryReader();
         $value  = $reader->salesWithAdvances($file);
 
-        $this->assertSame(1300.00, $value->value);
-        $this->assertSame([EsfRegistryReader::ADVANCES => 300.00], $value->parts);
+        $this->assertSame(1700.00, $value->value);
+        $this->assertSame([EsfRegistryReader::ADVANCES => 700.00], $value->parts);
         $this->assertSame('сентябрь 2026', $value->period->title());
         $this->assertSame(1000.00, $reader->sales($file)->value);
         $this->assertSame([], $reader->sales($file)->parts);

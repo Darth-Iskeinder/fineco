@@ -347,18 +347,18 @@ class AutoAuditVatTest extends TestCase
         $this->assertSame('12471226.53', $rows['13']->right_value);
     }
 
-    /** Он же, август: сторно аванса есть в реестре, а в отчёт не попало. */
+    /** Он же, август: снятые авансы (в реестре с минусом, читалка отдаёт плюсом) в отчёт не попали. */
     public function test_advances_missing_from_the_report_are_named(): void
     {
         $client = $this->client('osno');
-        $this->advances['esf-dec.xlsx'] = -54613.11;
+        $this->advances['esf-dec.xlsx'] = 54613.11;
         $this->attachRegistry($client, 'esf-dec.xlsx', 221532.13, [2026, 12]);
         $this->attachReport($client, 'vat-dec.pdf', 221532.13, [2026, 12]);
 
         $row = $this->rule16($this->runAudit())->sole();
 
         $this->assertSame(AutoAuditResult::MISMATCH, $row->outcome);
-        $this->assertSame('В отчёт по НДС не вошли авансы на -54 613,11, без них суммы сходятся', $row->reason);
+        $this->assertSame('В отчёт по НДС не вошли авансы на 54 613,11, без них суммы сходятся', $row->reason);
     }
 
     /** Продаж нет, месяц взят по задаче: авансы при этом не теряются. */

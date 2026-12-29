@@ -80,7 +80,8 @@ class EsfRegistryReader
      * Продажи вместе с авансами, для сверки с отчётом по НДС (№16).
      *
      * Авансы стоят строками под продажами, в колонке «вид ДПБУ» у них «АВАНС-1». Когда товар
-     * отдали, аванс снимают строкой с минусом: складываем со знаком. На боевых файлах Fineco
+     * отдали, аванс снимают строкой с минусом. Знак не учитываем, любой аванс прибавляем: так
+     * решил заказчик 29.12.2026. На боевых файлах Fineco
      * (29.12.2026) отчёт по НДС сошёлся с такой суммой до копейки, а без авансов нет.
      */
     public function salesWithAdvances(string $path): DocumentValue
@@ -225,7 +226,7 @@ class EsfRegistryReader
     }
 
     /**
-     * Сумма авансов: строки ниже продаж, у которых заполнен «вид ДПБУ». Строку без вида не
+     * Сумма авансов без учёта знака: строки ниже продаж, у которых заполнен «вид ДПБУ». Строку без вида не
      * берём: это может быть чья-то приписка или итог, сделанный руками.
      */
     private function advancesBelow(array $rows, int $count): float
@@ -240,7 +241,7 @@ class EsfRegistryReader
 
         foreach (array_slice($rows, $this->firstDataRow($rows, $columns) + $count) as $row) {
             if (trim((string) ($row[$kind] ?? '')) !== '') {
-                $sum += CellNumber::parse($row[$columns['cost']] ?? null) ?? 0.0;
+                $sum += abs(CellNumber::parse($row[$columns['cost']] ?? null) ?? 0.0);
             }
         }
 
