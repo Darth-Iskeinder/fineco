@@ -232,7 +232,13 @@
                                     <p class="text-xs text-slate-400" title="Документ не прочитан, поэтому период взят по задаче: месяц перед ней">по месяцу задачи</p>
                                 @endif
                             </td>
-                            <td class="px-4 py-3 text-right whitespace-nowrap">{{ $money($result->left_value) }}</td>
+                            <td class="px-4 py-3 text-right whitespace-nowrap">
+                                {{ $money($result->left_value) }}
+                                {{-- Колонка называется «ОСВ», а у №16 слева отчёт по НДС: подписываем. --}}
+                                @if ($result->left_value !== null && AutoAuditRunner::leftSide((int) $result->rule) !== 'osv')
+                                    <p class="text-xs text-slate-400">отчёт по НДС</p>
+                                @endif
+                            </td>
                             <td class="px-4 py-3 text-right whitespace-nowrap">{{ $money($result->right_value) }}</td>
                             <td @class([
                                 'px-4 py-3 text-right whitespace-nowrap',

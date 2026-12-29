@@ -125,8 +125,8 @@
                         @endforeach
                         @if ($result->outcome === \App\Models\AutoAuditResult::MISMATCH && !$result->sheetOnly())
                             <div class="text-[13px] text-slate-500">
-                                В учёте (ОСВ) <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->left_value, 2, ',', ' ') }}</b>,
-                                в документе <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->right_value, 2, ',', ' ') }}</b>,
+                                {{ $result->leftTitle() }} <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->left_value, 2, ',', ' ') }}</b>,
+                                {{ $result->rightTitle() }} <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->right_value, 2, ',', ' ') }}</b>,
                                 разница <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ number_format((float) $result->difference, 2, ',', ' ') }}</b>
                             </div>
                         @elseif ($result->reason)

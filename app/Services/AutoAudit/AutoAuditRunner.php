@@ -62,6 +62,7 @@ use Throwable;
  */
 class AutoAuditRunner
 {
+    public const REF_VAT_REPORT    = 1;
     public const REF_TAX_REPORT    = 3;
     public const REF_FORM_161      = 7;
     public const REF_BALANCE_SHEET = 11;
@@ -103,6 +104,13 @@ class AutoAuditRunner
      *
      * Проверка внутри одной ведомости (№14): document = 'osv', account = null. Второго
      * документа и своих счетов у неё нет, см. sheetOnly и checkSheet.
+     *
+     * left:      левая сторона сверки, нет ключа = ведомость. У №16 это отчёт по НДС: он
+     *            помесячный, как ведомость, и для квартала так же складывается по месяцам;
+     * left_field: число из неё, если это не ведомость (у ведомости число задают счета);
+     * serves:    тип обслуживания, которого достаточно. Нет ключа = нужно полное. 'tax':
+     *            проверка идёт и у клиента, где ведём налоговый учёт без остального;
+     * advice:    что проверить при расхождении, для вопроса бухгалтеру.
      *
      * У №4 в таблице правил стоит счёт 3510, но в ведомостях фирм его нет вовсе: зарплата
      * на 3520 «Начисленная заработная плата». На боевых парах за июль 2026 оборот 3520
@@ -196,7 +204,81 @@ class AutoAuditRunner
             'method'    => null,
             'from'      => '2026-12',
         ],
+        // Строка 16 таблицы правил, 29.12.2026. Ведомость не участвует: отчёт по НДС против
+        // реестра ЭСФ. Покупки (приложение 02) и сам НДС не сверяем.
+        16 => [
+            'name'        => 'Продажи без НДС в отчёте по НДС совпадают с реестром ЭСФ',
+            'hint'        => 'Отчёт по НДС, приложение 01: всего по реестру, стоимость без НДС ↔ Реестр ЭСФ (приложение 01): стоимость поставок без НДС, авансы ДП не считаются',
+            'account'     => null,
+            'left'        => 'vat',
+            'left_field'  => 'sales',
+            'document'    => 'esf',
+            'field'       => 'sales',
+            'method'      => null,
+            'from'        => '2026-12',
+            'tax_systems' => self::TAX_SYSTEMS_OSN,
+            'serves'      => 'tax',
+            'advice'      => 'Проверьте корректировки, отмены, авансы и даты поставки',
+        ],
     ];
+
+    /** Левая сторона сверки: ведомость, у №16 отчёт по НДС. */
+    public static function leftSide(int $rule): string
+    {
+        return self::RULES[$rule]['left'] ?? 'osv';
+    }
+
+    /**
+     * Стороны, без которых проверка не идёт: одна у проверки внутри ведомости, иначе две.
+     *
+     * @return string[]
+     */
+    public static function sidesOf(int $rule): array
+    {
+        return array_values(array_unique([self::leftSide($rule), self::RULES[$rule]['document']]));
+    }
+
+    /** Берёт ли проверка числа со счетов ведомости: только таким фирма может задать свои счета. */
+    public static function hasAccounts(int $rule): bool
+    {
+        return self::RULES[$rule]['account'] !== null;
+    }
+
+    /**
+     * Подходит ли проверка клиенту по типу обслуживания и режиму налогообложения. Метод
+     * учёта здесь не смотрим, он нужен только самой сверке.
+     */
+    private static function suits(array $rule, Client $client): bool
+    {
+        $serves = $client->servesEverything()
+            || (isset($rule['serves']) && in_array($rule['serves'], $client->serviceTypeKeys(), true));
+
+        return $serves
+            && (!isset($rule['tax_systems']) || in_array($client->taxSystem?->code, $rule['tax_systems'], true));
+    }
+
+    /**
+     * Документы, которые автоаудит смотрит у клиента. На полном обслуживании все, как было
+     * всегда. У остальных только те, что нужны их проверкам (№16 при налоговом учёте).
+     *
+     * @return string[]
+     */
+    public static function sidesFor(Client $client): array
+    {
+        if ($client->servesEverything()) {
+            return array_keys(AutoAuditSources::SIDES);
+        }
+
+        $sides = [];
+
+        foreach (self::RULES as $number => $rule) {
+            if (self::suits($rule, $client)) {
+                array_push($sides, ...self::sidesOf($number));
+            }
+        }
+
+        return array_values(array_unique($sides));
+    }
 
     /** Проверка внутри одной ведомости: второго документа нет, сравнивать не с чем. */
     public static function sheetOnly(int $rule): bool
@@ -210,6 +292,9 @@ class AutoAuditRunner
      * Патент и СЭЗ сюда не входят.
      */
     public const TAX_SYSTEMS_USN_OSN = ['usn_en', 'osno'];
+
+    /** Отчёт по НДС сдают плательщики НДС: только ОСН. */
+    public const TAX_SYSTEMS_OSN = ['osno'];
 
     /**
      * Допуск на округление, в сомах. Разница до него включительно считается совпадением.
@@ -230,13 +315,14 @@ class AutoAuditRunner
      * Счета ОСВ, которые проверка берёт в этой фирме: свои, если фирме их задали, иначе
      * общий счёт правила.
      *
-     * У проверки внутри одной ведомости набор счетов зашит в читалке: пустой список.
+     * У проверки внутри одной ведомости набор счетов зашит в читалке, а №16 ведомость не
+     * берёт вовсе: пустой список.
      *
      * @return string[]
      */
     public static function accountsFor(int $rule, ?Tenant $tenant): array
     {
-        if (self::sheetOnly($rule)) {
+        if (!self::hasAccounts($rule)) {
             return [];
         }
 
@@ -485,7 +571,11 @@ class AutoAuditRunner
         }
 
         // Проверка работает, только если в фирме размечены оба её БП.
-        $rules = array_filter(self::RULES, fn (array $rule) => isset($services['osv'], $services[$rule['document']]));
+        $rules = array_filter(
+            self::RULES,
+            fn (int $number) => !array_diff(self::sidesOf($number), array_keys($services)),
+            ARRAY_FILTER_USE_KEY,
+        );
 
         // Ни одна проверка не работает: в фирме не размечены эталонные БП. Это ошибка
         // разметки, а не пустой результат, и останавливаемся мы до записи. Раньше прогон
@@ -570,14 +660,11 @@ class AutoAuditRunner
     private function checkClient(Client $client, array $services, array $rules): array
     {
         // Ведём не всё: ведомость или отчёт может делать кто-то другой, сверка ни о чём.
-        if (!$client->servesEverything()) {
-            return [];
-        }
-
+        // Остаются только проверки, которым хватает того, что ведём (serves).
         $rules = array_filter(
             $rules,
             fn (array $rule) => ($rule['method'] === null || $client->accounting_method === $rule['method'])
-                && (!isset($rule['tax_systems']) || in_array($client->taxSystem?->code, $rule['tax_systems'], true)),
+                && self::suits($rule, $client),
         );
 
         // Ни одна проверка клиенту не подходит: читать его документы незачем.
@@ -585,10 +672,10 @@ class AutoAuditRunner
             return [];
         }
 
-        // Ведомость нужна всем проверкам, вторые документы только своим.
+        // Читаем только документы, которые нужны проверкам этого клиента, ведомость первой.
         $documents = [];
 
-        foreach (array_unique(['osv', ...array_column($rules, 'document')]) as $side) {
+        foreach (array_keys($this->numbersBySide($rules)) as $side) {
             $documents[$side] = $this->sources->documents($client, $services[$side]);
         }
 
@@ -599,7 +686,7 @@ class AutoAuditRunner
             $forced[$side] = $this->sources->forcedZeros($client, $services[$side]);
         }
 
-        $rows = $this->missingDocuments($client, $services, $documents, $rules, $forced['osv']);
+        $rows = $this->missingDocuments($client, $services, $documents, $rules, $forced);
 
         // Проверяем по отдельности: ключи у обоих одни (osv, tax), и слияние их затёрло бы.
         $isEmpty = fn (Collection $found) => $found->isEmpty();
@@ -612,10 +699,10 @@ class AutoAuditRunner
         // в ней номера этих проверок, как у «нет документа». Раньше строка повторялась под
         // каждой проверкой, и одна неверная форма 161 на бою давала шесть красных строк.
         // Второй стороны может не быть вовсе: беда от этого не пропадает.
+        $bySide = $this->numbersBySide($rules);
+
         foreach ($documents as $side => $found) {
-            $numbers = $side === 'osv'
-                ? array_keys($rules)
-                : array_keys(array_filter($rules, fn (array $rule) => $rule['document'] === $side));
+            $numbers = $bySide[$side];
 
             foreach ($this->documentProblems($client, $side, $found) as $row) {
                 $rows[] = array_merge($row, ['rule' => implode(',', $numbers)]);
@@ -638,15 +725,39 @@ class AutoAuditRunner
             }
 
             $side = $rule['document'];
+            $left = self::leftSide($number);
 
             $logs[$side] ??= $this->sources->taskLogs($client, $services[$side]);
 
             array_push($rows, ...$this->checkRule(
-                $client, $number, $rule, $documents['osv'], $documents[$side], $logs[$side], $forced['osv'], $forced[$side],
+                $client, $number, $rule, $documents[$left], $documents[$side], $logs[$side], $forced[$left], $forced[$side],
             ));
         }
 
         return $this->withoutEarlyPeriods($rows, $rules);
+    }
+
+    /**
+     * Какие проверки берут числа из какого документа: сторона => номера. Левые стороны
+     * первыми: в таком порядке документы стоят в строке.
+     *
+     * @return array<string, int[]>
+     */
+    private function numbersBySide(array $rules): array
+    {
+        $numbers = [];
+
+        foreach (array_keys($rules) as $number) {
+            $numbers[self::leftSide($number)][] = $number;
+        }
+
+        foreach ($rules as $number => $rule) {
+            if ($rule['document'] !== self::leftSide($number)) {
+                $numbers[$rule['document']][] = $number;
+            }
+        }
+
+        return $numbers;
     }
 
     /**
@@ -681,7 +792,7 @@ class AutoAuditRunner
      *
      * @param array<int, array{0: BuhTaskLog, 1: \App\Models\BuhTaskDocument}> $sheets
      */
-    private function sheetsInPlaceOf(Client $client, iterable $sheets, DocumentPeriod $month): array
+    private function sheetsInPlaceOf(Client $client, string $side, iterable $sheets, DocumentPeriod $month): array
     {
         $result = [];
 
@@ -690,12 +801,13 @@ class AutoAuditRunner
                 continue;
             }
 
-            $value = $this->sources->read($client, 'osv', AutoAuditSources::SIDES['osv']['probe'], $document);
+            $value = $this->probe($client, $side, $document);
+            $name  = $side === 'osv' ? 'ведомость' : AutoAuditSources::SIDES[$side]['name'];
 
-            $result[] = array_merge($this->sources->source('osv', $log, $document, $value), [
+            $result[] = array_merge($this->sources->source($side, $log, $document, $value), [
                 'value'  => null,
                 'gap'    => true,
-                'reason' => $value->period ? 'это ведомость за ' . $value->period->title() : ($value->reason ?? 'не прочитана как ведомость'),
+                'reason' => $value->period ? "это {$name} за " . $value->period->title() : ($value->reason ?? "не прочитано как {$name}"),
             ]);
         }
 
@@ -717,12 +829,17 @@ class AutoAuditRunner
      *
      * Числа в такой строке не показываем: строка общая для проверок, а числа у них разные.
      */
-    private function missingDocuments(Client $client, array $services, array $documents, array $rules, Collection $sheetForced): array
+    private function missingDocuments(Client $client, array $services, array $documents, array $rules, array $forced): array
     {
-        $affects = ['osv' => array_keys($rules)];
+        $affects = $this->numbersBySide($rules);
+
+        // Пары сторон, которые сверяются: левая => второй документ => номера проверок.
+        $pairs = [];
 
         foreach ($rules as $number => $rule) {
-            $affects[$rule['document']][] = $number;
+            if (!self::sheetOnly($number)) {
+                $pairs[self::leftSide($number)][$rule['document']][] = $number;
+            }
         }
 
         // Опознанные документы: сторона => подпись периода => период и источники.
@@ -743,12 +860,19 @@ class AutoAuditRunner
         }
 
         // Ведомость, закрытая как нулевая, закрывает свой месяц в квартале: оборот ноль.
-        foreach ($sheetForced as $log) {
-            $period = AutoAuditSources::periodOfTask($log);
-            $label  = $period->label();
+        // «Освобождён» у отчёта по НДС ноль не заявляет, как и в самой сверке (addForcedZeros).
+        foreach (array_unique(array_map(self::leftSide(...), array_keys($rules))) as $left) {
+            foreach ($forced[$left] as $log) {
+                if ($left !== 'osv' && $log->force_close_reason === BuhTaskLog::FORCE_EXEMPT) {
+                    continue;
+                }
 
-            $recognized['osv'][$label]['period']    ??= $period;
-            $recognized['osv'][$label]['sources'][] = array_merge($this->sources->forcedSource('osv', $log), ['value' => null]);
+                $period = AutoAuditSources::periodOfTask($log);
+                $label  = $period->label();
+
+                $recognized[$left][$label]['period']    ??= $period;
+                $recognized[$left][$label]['sources'][] = array_merge($this->sources->forcedSource($left, $log), ['value' => null]);
+            }
         }
 
         // Подпись периода => период, номера проверок, причины и файлы, найденные сверх опознанных.
@@ -769,42 +893,41 @@ class AutoAuditRunner
             }
         }
 
-        foreach ($recognized as $side => $periods) {
-            if ($side === 'osv') {
-                continue;
-            }
-
-            foreach ($periods as $label => $report) {
-                // Документ месячный, или ведомость ровно за его период есть: сверка идёт обычным путём.
-                if (count($report['period']->months()) === 1 || isset($recognized['osv'][$label])) {
-                    continue;
-                }
-
-                $present = [];
-                $missing = [];
-                $gaps    = [];
-
-                foreach ($report['period']->months() as [$year, $month]) {
-                    $monthPeriod = DocumentPeriod::of($year, $month);
-
-                    if (isset($recognized['osv'][$monthPeriod->label()])) {
-                        array_push($present, ...$recognized['osv'][$monthPeriod->label()]['sources']);
-                    } else {
-                        $missing[] = $monthPeriod->title();
-                        array_push($gaps, ...$this->sheetsInPlaceOf($client, $documents['osv'] ?? [], $monthPeriod));
+        foreach ($pairs as $left => $seconds) {
+            foreach ($seconds as $side => $numbers) {
+                foreach ($recognized[$side] ?? [] as $label => $report) {
+                    // Документ месячный, или ведомость ровно за его период есть: сверка идёт обычным путём.
+                    if (count($report['period']->months()) === 1 || isset($recognized[$left][$label])) {
+                        continue;
                     }
-                }
 
-                if (!$missing || !$present) {
-                    continue;
-                }
+                    $present = [];
+                    $missing = [];
+                    $gaps    = [];
 
-                $rows[$label] ??= ['period' => $report['period'], 'numbers' => [], 'notes' => [], 'extra' => []];
-                array_push($rows[$label]['numbers'], ...$affects[$side]);
-                // Задача пропущенного месяца первой: по ней видно, с кого спросить и что заменить.
-                array_push($rows[$label]['extra'], ...$gaps, ...$present);
-                $rows[$label]['notes'][] = 'Нет ведомости за ' . implode(', ', $missing)
-                    . implode('', array_map(fn (array $s) => ". В задаче за {$s['task_month']} вместо неё «{$s['name']}»", $gaps));
+                    foreach ($report['period']->months() as [$year, $month]) {
+                        $monthPeriod = DocumentPeriod::of($year, $month);
+
+                        if (isset($recognized[$left][$monthPeriod->label()])) {
+                            array_push($present, ...$recognized[$left][$monthPeriod->label()]['sources']);
+                        } else {
+                            $missing[] = $monthPeriod->title();
+                            array_push($gaps, ...$this->sheetsInPlaceOf($client, $left, $documents[$left] ?? [], $monthPeriod));
+                        }
+                    }
+
+                    if (!$missing || !$present) {
+                        continue;
+                    }
+
+                    $rows[$label] ??= ['period' => $report['period'], 'numbers' => [], 'notes' => [], 'extra' => []];
+                    array_push($rows[$label]['numbers'], ...$numbers);
+                    // Задача пропущенного месяца первой: по ней видно, с кого спросить и что заменить.
+                    array_push($rows[$label]['extra'], ...$gaps, ...$present);
+                    $rows[$label]['notes'][] = ($left === 'osv' ? 'Нет ведомости за ' : 'Нет ' . AutoAuditSources::SIDES[$left]['genitive'] . ' за ')
+                        . implode(', ', $missing)
+                        . implode('', array_map(fn (array $s) => ". В задаче за {$s['task_month']} вместо " . ($left === 'osv' ? 'неё' : 'него') . " «{$s['name']}»", $gaps));
+                }
             }
         }
 
@@ -817,7 +940,7 @@ class AutoAuditRunner
             // Рядом видны уже приложенные документы этих проверок за тот же период.
             $sources = $row['extra'];
 
-            foreach (array_unique(['osv', ...array_map(fn (int $number) => $rules[$number]['document'], $numbers)]) as $side) {
+            foreach (array_keys($this->numbersBySide(array_intersect_key($rules, array_flip($numbers)))) as $side) {
                 array_push($sources, ...($recognized[$side][$label]['sources'] ?? []));
             }
 
@@ -1105,21 +1228,22 @@ class AutoAuditRunner
         Client $client,
         int $number,
         array $rule,
-        Collection $sheetDocuments,
+        Collection $leftDocuments,
         Collection $reportDocuments,
         Collection $reportLogs,
-        Collection $sheetForced,
+        Collection $leftForced,
         Collection $reportForced,
     ): array {
-        $periods = [];   // подпись периода => ['period' => DocumentPeriod, 'osv' => [...], 'report' => [...]]
+        $left    = self::leftSide($number);
+        $periods = [];   // подпись периода => ['period' => DocumentPeriod, 'left' => [...], 'report' => [...]]
 
-        foreach (['osv' => $sheetDocuments, 'report' => $reportDocuments] as $slot => $documents) {
-            $side = $slot === 'osv' ? 'osv' : $rule['document'];
+        foreach (['left' => $leftDocuments, 'report' => $reportDocuments] as $slot => $documents) {
+            $side = $slot === 'left' ? $left : $rule['document'];
 
             foreach ($documents as [$log, $document]) {
-                $value = $slot === 'osv'
+                $value = $side === 'osv'
                     ? $this->sources->readAccounts($client, $rule['accounts'], $document)
-                    : $this->sources->read($client, $side, $rule['field'], $document);
+                    : $this->sources->read($client, $side, $rule[$slot === 'left' ? 'left_field' : 'field'], $document);
 
                 // Не тот документ, скан или не открылся: в пару его не поставить.
                 if (!$value->period) {
@@ -1132,21 +1256,21 @@ class AutoAuditRunner
             }
         }
 
-        $this->addForcedZeros($periods, 'osv', 'osv', $sheetForced, false);
+        $this->addForcedZeros($periods, 'left', $left, $leftForced, false);
         // «Освобождён» заявляет ноль только по налогу: выручка у селлера ВБ есть, отчёта нет.
         $this->addForcedZeros($periods, 'report', $rule['document'], $reportForced, $rule['field'] === 'tax');
 
         $rows = [];
 
         foreach ($periods as $entry) {
-            $osv     = $entry['osv'] ?? [];
+            $own     = $entry['left'] ?? [];
             $reports = $entry['report'] ?? [];
 
             // Документ за несколько месяцев, а ведомости за тот же период нет: ведомости у нас
             // помесячные, собираем их по месяцам документа.
-            $sheets = !$osv && $reports && count($entry['period']->months()) > 1
+            $sheets = !$own && $reports && count($entry['period']->months()) > 1
                 ? $this->sheetsByMonth($entry['period'], $periods)
-                : [$entry['period']->title() => $osv];
+                : [$entry['period']->title() => $own];
 
             $row = $this->compare($client, $number, $rule, $entry['period'], $sheets, $reports, $reportLogs);
 
@@ -1196,7 +1320,7 @@ class AutoAuditRunner
 
         foreach ($period->months() as [$year, $month]) {
             $monthPeriod = DocumentPeriod::of($year, $month);
-            $sheets[$monthPeriod->title()] = $periods[$monthPeriod->label()]['osv'] ?? [];
+            $sheets[$monthPeriod->title()] = $periods[$monthPeriod->label()]['left'] ?? [];
         }
 
         return $sheets;
@@ -1227,7 +1351,7 @@ class AutoAuditRunner
             return null;
         }
 
-        [$left, $sources, $unknown, $assumedZero, $notes] = $this->sheetTotal($sheets, $rule['accounts']);
+        [$left, $sources, $unknown, $assumedZero, $notes] = $this->sheetTotal($sheets, $rule['accounts'], self::leftSide($number));
         $sheetZero = $assumedZero;   // только то, чего нет в ведомости: о документе ниже отдельно
 
         // Ноль, который заявил человек, закрыв задачу как нулевую. С ним «ноль против нуля»
@@ -1264,7 +1388,8 @@ class AutoAuditRunner
 
             if ($crowdedOk) {
                 foreach ($crowded as $files) {
-                    $notes[] = 'У одного филиала несколько файлов, их сумма сошлась с ОСВ до копейки: '
+                    $notes[] = 'У одного филиала несколько файлов, их сумма сошлась с '
+                        . (self::leftSide($number) === 'osv' ? 'ОСВ' : 'отчётом по НДС') . ' до копейки: '
                         . implode(' + ', array_map(fn (array $r) => $r['name'] . ' ' . self::money((float) $r['value']), $files));
                 }
             } else {
@@ -1377,11 +1502,12 @@ class AutoAuditRunner
      * поймёт, откуда взялось число, которого нет ни в одной строке ведомости.
      *
      * @param array<string, array> $sheets   ведомости по месяцам периода
-     * @param string[]             $accounts счета проверки в этой фирме
+     * @param string[]             $accounts счета проверки в этой фирме, у отчёта по НДС пусто
+     * @param string               $side     левая сторона: ведомость или отчёт по НДС
      * @return array{0: float, 1: array, 2: string[], 3: string[], 4: string[]}
      *         сумма, источники, непрочитанное, взятое нулём, пометки
      */
-    private function sheetTotal(array $sheets, array $accounts): array
+    private function sheetTotal(array $sheets, array $accounts, string $side = 'osv'): array
     {
         $left        = 0.0;
         $sources     = [];
@@ -1392,7 +1518,9 @@ class AutoAuditRunner
 
         foreach ($sheets as $month => $osv) {
             if (count($osv) > 1) {
-                $notes[] = sprintf('Ведомостей за %s: %d, взята последняя', $month, count($osv));
+                $notes[] = $side === 'osv'
+                    ? sprintf('Ведомостей за %s: %d, взята последняя', $month, count($osv))
+                    : sprintf('%s за %s: файлов %d, взят последний', AutoAuditSources::SIDES[$side]['label'], $month, count($osv));
             }
 
             if (!empty($osv[0]['printed_to'])) {

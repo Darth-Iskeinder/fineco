@@ -102,7 +102,7 @@
                                         <span class="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-mono text-slate-800">{{ $account }}</span>
                                     @endforeach
                                     @if (!$row['accounts'])
-                                        <span class="text-xs text-slate-500">Общие для всех фирм</span>
+                                        <span class="text-xs text-slate-500">{{ $row['sheet_only'] ? 'Общие для всех фирм' : 'Счета не нужны' }}</span>
                                     @endif
                                     @if ($row['changed'])
                                         <span class="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">изменено</span>
@@ -116,7 +116,7 @@
                                 @endif
                             </td>
                             <td class="px-6 py-4 text-right whitespace-nowrap">
-                                {{-- У проверки внутри одной ОСВ своих счетов у фирмы нет: менять нечего. --}}
+                                {{-- У проверки внутри одной ОСВ и у №16 своих счетов у фирмы нет: менять нечего. --}}
                                 @if ($row['accounts'])
                                     <button type="button" @click="open({{ $row['number'] }})"
                                             class="px-3 py-1.5 text-sm font-medium text-indigo-600 rounded-lg hover:bg-indigo-50">

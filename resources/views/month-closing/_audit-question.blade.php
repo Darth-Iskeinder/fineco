@@ -42,8 +42,8 @@
 
     @if ($result->outcome === AutoAuditResult::MISMATCH && !$result->sheetOnly())
         <div class="text-[13px] text-slate-500">
-            В учёте (ОСВ) <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->left_value) }}</b>,
-            в документе <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->right_value) }}</b>,
+            {{ $result->leftTitle() }} <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->left_value) }}</b>,
+            {{ $result->rightTitle() }} <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->right_value) }}</b>,
             разница <b class="font-semibold tabular-nums whitespace-nowrap text-slate-900">{{ $money($result->difference) }}</b>
         </div>
     @else

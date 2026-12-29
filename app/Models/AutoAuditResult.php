@@ -187,6 +187,18 @@ class AutoAuditResult extends Model
         return AutoAuditRunner::sheetOnly((int) $this->rule);
     }
 
+    /** Как назвать первое число строки: «В учёте (ОСВ)», у №16 «В отчёте по НДС». */
+    public function leftTitle(): string
+    {
+        return AutoAuditRunner::leftSide((int) $this->rule) === 'vat' ? 'В отчёте по НДС' : 'В учёте (ОСВ)';
+    }
+
+    /** И второе: «в документе», у №16 «в реестре ЭСФ». */
+    public function rightTitle(): string
+    {
+        return AutoAuditRunner::leftSide((int) $this->rule) === 'vat' ? 'в реестре ЭСФ' : 'в документе';
+    }
+
     /** Номера проверок строки. У «нет документа» их может быть несколько: «1,3». */
     public function ruleNumbers(): array
     {

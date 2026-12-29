@@ -1748,7 +1748,7 @@
 
                     <template x-if="auditModal.q.difference !== null">
                         <div class="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 px-3 py-2">
-                            <div><p class="text-xs text-slate-400">ОСВ</p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.left_value)"></p></div>
+                            <div><p class="text-xs text-slate-400" x-text="auditModal.q.left_label"></p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.left_value)"></p></div>
                             <div><p class="text-xs text-slate-400" x-text="auditRightLabel(auditModal.q)"></p><p class="font-medium text-slate-700" x-text="auditMoney(auditModal.q.right_value)"></p></div>
                             <div><p class="text-xs text-slate-400">Разница</p><p class="font-semibold text-red-600" x-text="auditMoney(auditModal.q.difference)"></p></div>
                         </div>
@@ -3439,7 +3439,7 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
 
         /** Документ в винительном падеже: «не приложили форму 161». */
         auditDocName(label) {
-            return { 'Форма 161': 'форму 161', 'Отчёт по ЕН': 'отчёт по ЕН', 'ОСВ': 'ОСВ' }[label] || label;
+            return { 'Форма 161': 'форму 161', 'Отчёт по ЕН': 'отчёт по ЕН', 'Отчёт по НДС': 'отчёт по НДС', 'Реестр ЭСФ': 'реестр ЭСФ', 'ОСВ': 'ОСВ' }[label] || label;
         },
 
         /**
@@ -3463,7 +3463,9 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
             }
             if (q.outcome === 'mismatch') {
                 const diff = Number(q.left_value) - Number(q.right_value);
-                return 'Суммы не сходятся: в ОСВ на ' + this.auditMoney(Math.abs(diff)) + (diff > 0 ? ' больше' : ' меньше')
+                const left = q.left_label === 'Отчёт по НДС' ? 'отчёте по НДС' : 'ОСВ';
+                return 'Суммы не сходятся: в ' + left + ' на ' + this.auditMoney(Math.abs(diff)) + (diff > 0 ? ' больше' : ' меньше')
+                    + (q.advice ? '. ' + q.advice : '')
                     + '. Если приложили не тот файл, замените его. Если всё верно, напишите, откуда разница.';
             }
             if (q.outcome === 'missing_document') {
@@ -3489,7 +3491,7 @@ function buhTasks(initialTasks, year, month, allClients, employees, currentEmplo
 
         /** Подпись второго числа: у филиалов это их сумма, а не один документ. */
         auditRightLabel(q) {
-            return q.sources.some(s => s.branch && s.side !== 'osv') ? 'Сумма филиалов' : 'Документ';
+            return q.sources.some(s => s.branch && s.side !== 'osv') ? 'Сумма филиалов' : (q.right_label || 'Документ');
         },
 
         /** «Заменить» или «Приложить» у строки документа: дальше выбор файла. */

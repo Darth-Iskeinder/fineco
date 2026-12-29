@@ -39,6 +39,7 @@ class AutoAuditSources
      * quarterly: бывает ли документ за квартал. Квартальный сверяется с суммой трёх ведомостей.
      */
     public const SIDES = [
+        'vat'  => ['ref' => AutoAuditRunner::REF_VAT_REPORT,    'label' => 'Отчёт по НДС', 'genitive' => 'отчёта по НДС',               'probe' => 'sales',  'has_inn' => true,  'name' => 'отчёт по НДС',                 'quarterly' => false],
         'osv'  => ['ref' => AutoAuditRunner::REF_BALANCE_SHEET, 'label' => 'ОСВ',         'genitive' => 'оборотно-сальдовой ведомости', 'probe' => '3210',   'has_inn' => false, 'name' => 'оборотно-сальдовая ведомость', 'quarterly' => false],
         'tax'  => ['ref' => AutoAuditRunner::REF_TAX_REPORT,    'label' => 'Отчёт по ЕН', 'genitive' => 'отчёта по единому налогу',     'probe' => 'base',   'has_inn' => true,  'name' => 'отчёт по единому налогу',      'quarterly' => true],
         'f161' => ['ref' => AutoAuditRunner::REF_FORM_161,      'label' => 'Форма 161',   'genitive' => 'формы 161',                    'probe' => 'income', 'has_inn' => true,  'name' => 'форма 161',                    'quarterly' => false],
@@ -62,6 +63,7 @@ class AutoAuditSources
         private readonly SingleTaxReportReader $taxReport,
         private readonly Form161Reader $form161,
         private readonly EsfRegistryReader $esfRegistry,
+        private readonly VatReportReader $vatReport,
         private readonly FileReadCache $fileReads,
     ) {}
 
@@ -78,6 +80,7 @@ class AutoAuditSources
         $this->balanceSheet->reset();
         $this->form161->reset();
         $this->esfRegistry->reset();
+        $this->vatReport->reset();
         $this->fileReads->reset($persist, $verify);
     }
 
@@ -374,6 +377,7 @@ class AutoAuditSources
                 'tax'  => $field === 'tax' ? $this->taxReport->totalTax($path) : $this->taxReport->taxableBase($path),
                 'f161' => $this->form161->read($path, $field),
                 'esf'  => $this->esfRegistry->sales($path),
+                'vat'  => $this->vatReport->sales($path),
             };
         } catch (Throwable $e) {
             // Один кривой файл не должен ронять проверку всей фирмы.
@@ -381,6 +385,12 @@ class AutoAuditSources
         }
 
         if ($value->status !== DocumentValue::WRONG_DOC) {
+            return [$value, true];
+        }
+
+        // Отчёт по НДС опознан, но не сходится сам с собой. Чужой его не назовём: читалка ЕН
+        // узнаёт бланк НДС как свой, и точная причина сменилась бы на ложную.
+        if ($side === 'vat' && str_starts_with((string) $value->reason, VatReportReader::BROKEN)) {
             return [$value, true];
         }
 
@@ -413,13 +423,25 @@ class AutoAuditSources
             // Каждой читалке только её форматы. Отчёт по ЕН и форма 161 бывают только в PDF,
             // ведомость в Excel или PDF. Иначе разбор зря тратит время: XML-выгрузку ЭСФ
             // (Тайтакеев, 21.12.2026) читалка таблиц открывала как HTML и сыпала предупреждениями.
+            // Отчёт по НДС первым: читалка ЕН находит в нём период и приняла бы за свой.
             'esf'   => array_intersect_key([
+                'vat'  => fn () => $this->vatReport->sales($path),
                 'osv'  => fn () => $this->balanceSheet->turnover($path, '6110'),
                 'tax'  => fn () => $this->taxReport->taxableBase($path),
                 'f161' => fn () => $this->form161->income($path),
             ], match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
-                'pdf'         => ['osv' => true, 'tax' => true, 'f161' => true],
+                'pdf'         => ['osv' => true, 'tax' => true, 'f161' => true, 'vat' => true],
                 'xls', 'xlsx' => ['osv' => true],
+                default       => [],
+            }),
+            'vat'   => array_intersect_key([
+                'esf'  => fn () => $this->esfRegistry->sales($path),
+                'tax'  => fn () => $this->taxReport->taxableBase($path),
+                'f161' => fn () => $this->form161->income($path),
+                'osv'  => fn () => $this->balanceSheet->turnover($path, '6110'),
+            ], match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
+                'pdf'         => ['tax' => true, 'f161' => true, 'osv' => true],
+                'xls', 'xlsx' => ['esf' => true, 'osv' => true],
                 default       => [],
             }),
             default => [],

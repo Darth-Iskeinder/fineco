@@ -60,8 +60,8 @@ class AutoAuditSettingsController extends Controller
     {
         abort_unless(self::allowed(), 404);
         abort_unless(isset(AutoAuditRunner::RULES[$rule]), 404);
-        // Набор счетов общий для всех фирм, менять у этой проверки нечего.
-        abort_if(AutoAuditRunner::sheetOnly($rule), 404);
+        // У №14 набор счетов общий для всех фирм, №16 счета не берёт: менять нечего.
+        abort_unless(AutoAuditRunner::hasAccounts($rule), 404);
 
         $tenant = Tenant::findOrFail(TenantContext::id());
 
@@ -145,9 +145,9 @@ class AutoAuditSettingsController extends Controller
         $rows = [];
 
         foreach (AutoAuditRunner::RULES as $number => $rule) {
-            // Проверка идёт, только если в фирме отмечены оба её БП: ведомость и второй документ.
+            // Проверка идёт, только если в фирме отмечены оба её БП, обычно ведомость и второй документ.
             $missing = array_values(array_filter(
-                array_unique(['osv', $rule['document']]),
+                AutoAuditRunner::sidesOf($number),
                 fn (string $side) => !in_array(AutoAuditSources::SIDES[$side]['ref'], $marked),
             ));
 
@@ -161,6 +161,7 @@ class AutoAuditSettingsController extends Controller
                 'hint'     => AutoAuditRunner::hintFor($number, $tenant),
                 'accounts' => AutoAuditRunner::accountsFor($number, $tenant),
                 'default'  => $rule['account'],
+                'sheet_only' => AutoAuditRunner::sheetOnly($number),
                 'changed'  => $own[$number] ?? null,
                 'missing'  => array_map(fn (string $side) => AutoAuditSources::SIDES[$side]['label'], $missing),
                 'from'     => $from,

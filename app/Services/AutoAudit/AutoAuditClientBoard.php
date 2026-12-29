@@ -149,6 +149,7 @@ class AutoAuditClientBoard
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'taxSystem:id,code',
                 'estimates.rootItems' => fn ($q) => $q->whereIn('service_id', array_keys($sides) ?: [0]),
             ])
             ->orderBy('name')
@@ -184,7 +185,13 @@ class AutoAuditClientBoard
             $estimate = $client->estimates->first();
             $refItems = $estimate?->rootItems ?? collect();
 
-            if (!$client->servesEverything() || $refItems->isEmpty()) {
+            // Не на полном обслуживании: только документы проверок, которые у него идут (№16).
+            if (!$client->servesEverything()) {
+                $allowed  = AutoAuditRunner::sidesFor($client);
+                $refItems = $refItems->filter(fn (EstimateItem $i) => in_array($sides[$i->service_id] ?? null, $allowed, true))->values();
+            }
+
+            if ($refItems->isEmpty()) {
                 if (!$client->serviceIsStopped()) {
                     $notConnected++;
                 }
@@ -204,7 +211,7 @@ class AutoAuditClientBoard
             foreach ($months as $month) {
                 $key = $month->format('Y-m');
 
-                $cells[$key] = $start && $month->lt($start)
+                $cells[$key] = ($start && $month->lt($start)) || (!$client->servesEverything() && $key < self::partialFrom($client))
                     ? $this->cell(self::NONE, [], [])
                     : $this->monthCell(
                         $month,
@@ -445,7 +452,7 @@ class AutoAuditClientBoard
                 reset($open)['name'] . (reset($open)['due'] ? ': срок ' . reset($open)['due']->format('d.m') : ''),
                 null,
             ],
-            !$pairs && !$this->bothSides($tasks) => [self::NOTHING, $this->onlySide($tasks), null],
+            !$pairs && !$this->bothSides($tasks, $month) => [self::NOTHING, $this->onlySide($tasks), null],
             !$pairs => [self::UNVERIFIED, 'документы есть, а сверка не сложилась', null],
             default => [self::OK, self::count(count($matched), ['сверка сошлась', 'сверки сошлись', 'сверок сошлись']), null],
         };
@@ -457,23 +464,51 @@ class AutoAuditClientBoard
     }
 
     /**
-     * Сданы ли обе стороны сверки: ОСВ и отчёт по ЕН или форма 161, закрытые с файлом.
+     * Сданы ли обе стороны хоть одной сверки, закрытые с файлом: ОСВ и отчёт по ЕН или форма
+     * 161, отчёт по НДС и реестр ЭСФ.
      *
      * Задача, закрытая без файла («Раз в квартал», «Другое»), стороной не считается: сверять
      * с ней нечего. «Нулевой» и «Освобождён» сюда не доходят, по ним прогон сверяет с нулём.
      * Обе стороны есть, а строк сверки нет, значит пара не сложилась: это «Не проверено».
      */
-    private function bothSides(array $tasks): bool
+    private function bothSides(array $tasks, CarbonImmutable $month): bool
     {
         $sides = array_unique(array_column(array_filter($tasks, fn (array $t) => $t['hasFile']), 'side'));
 
-        return in_array('osv', $sides, true) && count($sides) > 1;
+        foreach (AutoAuditRunner::RULES as $number => $rule) {
+            // Раньше своего старта проверка месяц не смотрит, и пара для неё не пара.
+            if ($month->format('Y-m') < ($rule['from'] ?? '')) {
+                continue;
+            }
+
+            if (!AutoAuditRunner::sheetOnly($number) && !array_diff(AutoAuditRunner::sidesOf($number), $sides)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * С какого месяца автоаудит смотрит клиента не на полном обслуживании: раньше первой его
+     * проверки сверять было нечего, и клетка «есть только отчёт» врала бы.
+     */
+    private static function partialFrom(Client $client): string
+    {
+        $sides = AutoAuditRunner::sidesFor($client);
+        $rules = array_filter(
+            AutoAuditRunner::RULES,
+            fn (array $rule, int $number) => isset($rule['serves']) && !array_diff(AutoAuditRunner::sidesOf($number), $sides),
+            ARRAY_FILTER_USE_BOTH,
+        );
+
+        return min([...array_map(fn (array $rule) => $rule['from'] ?? '', $rules), '9999-12']);
     }
 
     /** «есть только ОСВ», «есть только форма 161», «файлов нет». */
     private function onlySide(array $tasks): string
     {
-        $names  = ['osv' => 'ОСВ', 'tax' => 'отчёт по ЕН', 'f161' => 'форма 161', 'esf' => 'реестр ЭСФ'];
+        $names  = ['osv' => 'ОСВ', 'tax' => 'отчёт по ЕН', 'f161' => 'форма 161', 'esf' => 'реестр ЭСФ', 'vat' => 'отчёт по НДС'];
         $labels = array_map(
             fn (string $side) => $names[$side] ?? $side,
             array_unique(array_filter(array_column(array_filter($tasks, fn (array $t) => $t['hasFile']), 'side'))),

@@ -11,6 +11,7 @@ use App\Models\EstimateItem;
 use App\Models\Service;
 use App\Models\Tenant;
 use App\Services\AutoAudit\AutoAuditClientBoard;
+use App\Services\AutoAudit\AutoAuditRunner;
 use App\Services\AutoAudit\AutoAuditSources;
 use App\Services\Dashboard\SlotLog;
 use App\Support\TenantContext;
@@ -167,6 +168,7 @@ class MonthClosingBoard
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'taxSystem:id,code',
                 // Только нужные колонки: у Fineco 2000 позиций, лишнее заметно на скорости.
                 'estimates.rootItems' => fn ($q) => $q->whereNull('parent_id')->orderBy('sort_order')
                     ->select(['id', 'estimate_id', 'parent_id', 'service_id', 'name', 'branch_label', 'assignee_id', 'tasks_start_from', 'tasks_end_at', 'sort_order']),
@@ -530,11 +532,12 @@ class MonthClosingBoard
      */
     private function autoAuditQuestions(array $months, Collection $clients, Collection $services): array
     {
-        $refs = array_column(AutoAuditSources::SIDES, 'ref');
+        // Не на полном обслуживании: только БП проверок, которые у клиента идут (№16).
+        $refs = fn (Client $c) => array_map(fn (string $side) => AutoAuditSources::SIDES[$side]['ref'], AutoAuditRunner::sidesFor($c));
 
         $connected = $clients
-            ->filter(fn (Client $c) => $c->servesEverything()
-                && ($c->estimates->first()?->rootItems ?? collect())->contains(fn (EstimateItem $i) => in_array((int) $services->get($i->service_id)?->reference_id, $refs, true)))
+            ->filter(fn (Client $c) => ($allowed = $refs($c))
+                && ($c->estimates->first()?->rootItems ?? collect())->contains(fn (EstimateItem $i) => in_array((int) $services->get($i->service_id)?->reference_id, $allowed, true)))
             ->pluck('id')
             ->flip();
 

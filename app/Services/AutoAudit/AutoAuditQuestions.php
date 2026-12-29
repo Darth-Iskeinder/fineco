@@ -414,6 +414,10 @@ class AutoAuditQuestions
             'difference'    => $result->difference,
             // Проверка внутри одной ОСВ: сравнивать не с чем, окно показывает только остатки.
             'sheet_only'    => $result->sheetOnly(),
+            // Чем подписать два числа: у №16 слева не ОСВ, а отчёт по НДС.
+            'left_label'    => AutoAuditSources::SIDES[AutoAuditRunner::leftSide((int) $result->rule)]['label'],
+            'right_label'   => AutoAuditRunner::leftSide((int) $result->rule) === 'osv' ? 'Документ' : 'Реестр ЭСФ',
+            'advice'        => AutoAuditRunner::RULES[(int) $result->rule]['advice'] ?? null,
             'reason'        => $result->reason,
             'days'          => $finding->daysOpen(),
             'fix_failed'    => $finding->fixDidNotHelp($result),
