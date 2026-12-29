@@ -53,6 +53,9 @@ class AutoAuditVatTest extends TestCase
     /** Имя файла => DocumentValue, который отдаст читалка реестра. */
     private array $registries = [];
 
+    /** Имя файла реестра => сумма авансов в нём. */
+    private array $advances = [];
+
     /** Имя файла => DocumentValue, который отдаст читалка отчёта по НДС. */
     private array $reports = [];
 
@@ -116,6 +119,11 @@ class AutoAuditVatTest extends TestCase
             {
                 return $this->test->fakeRegistry(basename($path));
             }
+
+            public function salesWithAdvances(string $path): DocumentValue
+            {
+                return $this->test->fakeRegistryWithAdvances(basename($path));
+            }
         });
 
         $this->app->instance(VatReportReader::class, new class($test) extends VatReportReader {
@@ -153,6 +161,15 @@ class AutoAuditVatTest extends TestCase
     public function fakeRegistry(string $file): DocumentValue
     {
         return $this->registries[$file] ?? DocumentValue::wrongDocument('Это не реестр ЭСФ: нет вкладки «Информация по поставкам» (приложение 01)');
+    }
+
+    public function fakeRegistryWithAdvances(string $file): DocumentValue
+    {
+        $sales = $this->fakeRegistry($file);
+
+        return isset($this->advances[$file])
+            ? DocumentValue::found($sales->value + $this->advances[$file], [], $sales->period, null, [EsfRegistryReader::ADVANCES => $this->advances[$file]])
+            : $sales;
     }
 
     public function fakeReport(string $file): DocumentValue
@@ -311,6 +328,51 @@ class AutoAuditVatTest extends TestCase
 
         $this->assertSame('Это отчёт по НДС за декабрь 2026, а не реестр ЭСФ', $rows[$misplaced->id]->reason);
         $this->assertSame($reason, $rows[$broken->id]->reason);
+    }
+
+    /** Сан Планет Органик, сентябрь 2026: аванс входит в отчёт по НДС, но не в выручку. */
+    public function test_advances_count_here_and_do_not_count_in_rule_13(): void
+    {
+        $client = $this->client('osno');
+        $this->advances['esf-dec.xlsx'] = 20380.37;
+        $this->attachSheet($client, 'osv-dec.xlsx', ['6110' => 12471226.53], [2026, 12]);
+        $this->attachRegistry($client, 'esf-dec.xlsx', 12471226.53, [2026, 12]);
+        $this->attachReport($client, 'vat-dec.pdf', 12491606.90, [2026, 12]);
+
+        $rows = $this->runAudit()->keyBy('rule');
+
+        $this->assertSame(AutoAuditResult::MATCHED, $rows['16']->outcome);
+        $this->assertStringContainsString('авансы на 20 380,37', $rows['16']->reason);
+        $this->assertSame(AutoAuditResult::MATCHED, $rows['13']->outcome);
+        $this->assertSame('12471226.53', $rows['13']->right_value);
+    }
+
+    /** Он же, август: сторно аванса есть в реестре, а в отчёт не попало. */
+    public function test_advances_missing_from_the_report_are_named(): void
+    {
+        $client = $this->client('osno');
+        $this->advances['esf-dec.xlsx'] = -54613.11;
+        $this->attachRegistry($client, 'esf-dec.xlsx', 221532.13, [2026, 12]);
+        $this->attachReport($client, 'vat-dec.pdf', 221532.13, [2026, 12]);
+
+        $row = $this->rule16($this->runAudit())->sole();
+
+        $this->assertSame(AutoAuditResult::MISMATCH, $row->outcome);
+        $this->assertSame('В отчёт по НДС не вошли авансы на -54 613,11, без них суммы сходятся', $row->reason);
+    }
+
+    /** Продаж нет, месяц взят по задаче: авансы при этом не теряются. */
+    public function test_registry_with_only_advances(): void
+    {
+        $client = $this->client('osno');
+        $this->advances['esf-dec.xlsx'] = 92105.27;
+        $this->attachRegistry($client, 'esf-dec.xlsx', DocumentValue::found(0.0), [2026, 12]);
+        $this->attachReport($client, 'vat-dec.pdf', 92105.27, [2026, 12]);
+
+        $row = $this->rule16($this->runAudit())->sole();
+
+        $this->assertSame(AutoAuditResult::MATCHED, $row->outcome);
+        $this->assertStringContainsString('авансы на 92 105,27', $row->reason);
     }
 
     public function test_months_before_the_check_appeared_are_skipped(): void

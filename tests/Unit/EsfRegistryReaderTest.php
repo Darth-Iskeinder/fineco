@@ -46,6 +46,36 @@ class EsfRegistryReaderTest extends TestCase
         $this->assertSame('сентябрь 2026', $value->period->title());
     }
 
+    /** Для №16: авансы под продажами складываются со знаком, строка без вида не аванс. */
+    public function test_sales_with_advances(): void
+    {
+        $file = $this->registry(1, [
+            ['2026-09-05', '2026-09-05', 1000.00, 120.00],
+            ['2026-09-25', '2026-09-25', 500.00, 60.00, null, 'АВАНС-1'],
+            ['2026-09-26', '2026-09-26', -200.00, -24.00, null, 'АВАНС-1'],
+            ['2026-09-27', '2026-09-27', 99999.00, 0.00],
+        ]);
+
+        $reader = new EsfRegistryReader();
+        $value  = $reader->salesWithAdvances($file);
+
+        $this->assertSame(1300.00, $value->value);
+        $this->assertSame([EsfRegistryReader::ADVANCES => 300.00], $value->parts);
+        $this->assertSame('сентябрь 2026', $value->period->title());
+        $this->assertSame(1000.00, $reader->sales($file)->value);
+        $this->assertSame([], $reader->sales($file)->parts);
+    }
+
+    public function test_registry_with_advances_only(): void
+    {
+        $file = $this->registry(0, [['2026-09-25', '2026-09-25', 92105.27, 11052.63, null, 'АВАНС-1']]);
+
+        $reader = new EsfRegistryReader();
+
+        $this->assertSame(0.0, $reader->sales($file)->value);
+        $this->assertSame(92105.27, $reader->salesWithAdvances($file)->value);
+    }
+
     public function test_period_is_taken_by_delivery_date_not_issue_date(): void
     {
         // Как в реестре Метакома за сентябрь: выписана 2 октября на поставку 29 сентября.
@@ -167,7 +197,7 @@ class EsfRegistryReaderTest extends TestCase
         foreach ($lines as $i => [$issued, $delivered, $cost, $vat]) {
             $total = $lines[$i][4] ?? round($cost + $vat, 2);
             $sales->fromArray([[
-                $this->excelDate($issued), '0002026-003-' . $i, null, '100', 'Покупатель ' . $i, '02707200610121', '002',
+                $this->excelDate($issued), '0002026-003-' . $i, $lines[$i][5] ?? null, '100', 'Покупатель ' . $i, '02707200610121', '002',
                 $this->excelDate($delivered), $cost, $vat, $total,
             ]], null, 'A' . (5 + $i));
         }

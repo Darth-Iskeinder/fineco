@@ -26,7 +26,10 @@ class DocumentValue
         public readonly ?DocumentPeriod $period = null,
         /** ИНН организации из шапки документа, если он там есть. По нему ловим чужой документ. */
         public readonly ?string $inn = null,
-        /** Раскладка суммы по счетам, когда проверка берёт их несколько: счёт => оборот. */
+        /**
+         * Раскладка суммы. По счетам, когда проверка берёт их несколько: счёт => оборот. У
+         * реестра ЭСФ с авансами: сколько из суммы авансы (EsfRegistryReader::ADVANCES).
+         */
         public readonly array $parts = [],
     ) {}
 
@@ -37,9 +40,9 @@ class DocumentValue
     public const SCAN         = 'scan';          // текста нет: скан или фото, прочитать нечем
     public const UNCERTAIN    = 'uncertain';     // форма та, а число из неё прочитать не удалось
 
-    public static function found(float $value, array $trace = [], ?DocumentPeriod $period = null, ?string $inn = null): self
+    public static function found(float $value, array $trace = [], ?DocumentPeriod $period = null, ?string $inn = null, array $parts = []): self
     {
-        return new self($value, self::FOUND, null, $trace, $period, $inn);
+        return new self($value, self::FOUND, null, $trace, $period, $inn, $parts);
     }
 
     /**

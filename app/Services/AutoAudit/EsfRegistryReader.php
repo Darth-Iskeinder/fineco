@@ -15,7 +15,8 @@ use Throwable;
  *
  *   - в шапке поставок стоит «Количество операций», это число продаж, N;
  *   - продажи это первые N строк таблицы. Ниже могут идти строки ДП, авансы. Они всегда
- *     внизу, и в сумму их не берём;
+ *     внизу, и в сумму их не берём: это ещё не выручка (№13). В отчёт по НДС авансы входят,
+ *     поэтому для №16 есть отдельное число, salesWithAdvances;
  *   - складываем колонку «Стоимость без НДС». Минус в строке нормален (корректировка),
  *     складываем со знаком.
  *
@@ -45,6 +46,9 @@ class EsfRegistryReader
     /** Заголовок вкладки продаж. По нему узнаём реестр, имя листа не важно. */
     private const SALES_TITLE = 'информация по поставкам';
 
+    /** Ключ раскладки: сколько из суммы авансы, см. salesWithAdvances. */
+    public const ADVANCES = 'advances';
+
     /** Подписи колонок шапки, в нижнем регистре. */
     private const COLUMNS = [
         'date'  => 'дата поставки',
@@ -56,16 +60,45 @@ class EsfRegistryReader
     /** Разобранные реестры: путь к файлу => разбор или отказ. */
     private array $registries = [];
 
-    /** Сумма продаж без НДС за период реестра. */
+    /** Сумма авансов в разобранном реестре: путь к файлу => сумма. */
+    private array $advances = [];
+
     /** Забыть разобранное: между прогонами и фирмами память не копится (21.12.2026). */
     public function reset(): void
     {
         $this->registries = [];
+        $this->advances   = [];
     }
 
+    /** Сумма продаж без НДС за период реестра, без авансов. */
     public function sales(string $path): DocumentValue
     {
         return $this->registries[$path] ??= $this->parse($path);
+    }
+
+    /**
+     * Продажи вместе с авансами, для сверки с отчётом по НДС (№16).
+     *
+     * Авансы стоят строками под продажами, в колонке «вид ДПБУ» у них «АВАНС-1». Когда товар
+     * отдали, аванс снимают строкой с минусом: складываем со знаком. На боевых файлах Fineco
+     * (29.12.2026) отчёт по НДС сошёлся с такой суммой до копейки, а без авансов нет.
+     */
+    public function salesWithAdvances(string $path): DocumentValue
+    {
+        $sales    = $this->sales($path);
+        $advances = $this->advances[$path] ?? 0.0;
+
+        if (!$sales->isFound() || $advances === 0.0) {
+            return $sales;
+        }
+
+        return DocumentValue::found(
+            round($sales->value + $advances, 2),
+            $sales->trace + ['авансы' => $this->money($advances)],
+            $sales->period,
+            null,
+            [self::ADVANCES => $advances],
+        );
     }
 
     private function parse(string $path): DocumentValue
@@ -86,7 +119,13 @@ class EsfRegistryReader
             $rows = $sheet->toArray(null, false, false, false);
 
             if ($this->isSalesSheet($rows)) {
-                return $this->readSales($rows, $sheet->getTitle());
+                $value = $this->readSales($rows, $sheet->getTitle());
+
+                if ($value->isFound()) {
+                    $this->advances[$path] = $this->advancesBelow($rows, (int) $value->trace['операций']);
+                }
+
+                return $value;
             }
         }
 
@@ -183,6 +222,42 @@ class EsfRegistryReader
             'период' => $period->label(),
             'сумма'  => $this->money($sum),
         ], $period);
+    }
+
+    /**
+     * Сумма авансов: строки ниже продаж, у которых заполнен «вид ДПБУ». Строку без вида не
+     * берём: это может быть чья-то приписка или итог, сделанный руками.
+     */
+    private function advancesBelow(array $rows, int $count): float
+    {
+        $columns = $this->columns($rows);
+        $kind    = $this->kindColumn($rows);
+        $sum     = 0.0;
+
+        if ($kind === null) {
+            return 0.0;
+        }
+
+        foreach (array_slice($rows, $this->firstDataRow($rows, $columns) + $count) as $row) {
+            if (trim((string) ($row[$kind] ?? '')) !== '') {
+                $sum += CellNumber::parse($row[$columns['cost']] ?? null) ?? 0.0;
+            }
+        }
+
+        return round($sum, 2);
+    }
+
+    private function kindColumn(array $rows): ?int
+    {
+        foreach (array_slice($rows, 0, self::HEADER_SCAN_ROWS) as $row) {
+            foreach (array_values($row) as $i => $cell) {
+                if (str_starts_with(mb_strtolower(preg_replace('/\s+/u', ' ', trim((string) $cell))), 'вид дпбу')) {
+                    return $i;
+                }
+            }
+        }
+
+        return null;
     }
 
     /** Число справа от «Количество операций» в первых строках листа. */

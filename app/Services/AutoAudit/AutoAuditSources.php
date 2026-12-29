@@ -256,6 +256,8 @@ class AutoAuditSources
             (float) $value->value,
             $value->trace + ['период' => 'по месяцу задачи: в реестре нет продаж и дат'],
             self::periodOfTask($log),
+            null,
+            $value->parts,
         );
     }
 
@@ -376,7 +378,9 @@ class AutoAuditSources
                     : $this->balanceSheet->turnover($path, $field, 'credit'),
                 'tax'  => $field === 'tax' ? $this->taxReport->totalTax($path) : $this->taxReport->taxableBase($path),
                 'f161' => $this->form161->read($path, $field),
-                'esf'  => $this->esfRegistry->sales($path),
+                'esf'  => $field === 'sales_advances'
+                    ? $this->esfRegistry->salesWithAdvances($path)
+                    : $this->esfRegistry->sales($path),
                 'vat'  => $this->vatReport->sales($path),
             };
         } catch (Throwable $e) {
