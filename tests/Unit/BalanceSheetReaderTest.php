@@ -460,6 +460,41 @@ class BalanceSheetReaderTest extends TestCase
         $this->assertNull($result->period->printedTo);
     }
 
+    /**
+     * Период от месяца до месяца. Так было у Дипмаркета 30.12.2026: ведомость за 13 месяцев
+     * читалась как ноябрь 2025, а «Ноябрь - Декабрь» сошла бы за один ноябрь.
+     */
+    public function test_reads_range_of_months(): void
+    {
+        $cases = [
+            'за Ноябрь 2025 г. - Ноябрь 2026 г.'  => '01.11.2025 – 30.11.2026',
+            'за Ноябрь 2026 г. - Декабрь 2026 г.' => '01.11.2026 – 31.12.2026',
+            'за Январь - Сентябрь 2026 г.'        => '01.01.2026 – 30.09.2026',
+            'за Март 2026 — Май 2026'             => '01.03.2026 – 31.05.2026',
+            'за Ноябрь 2026 г. - Ноябрь 2026 г.'  => '01.11.2026 – 30.11.2026',
+        ];
+
+        foreach ($cases as $title => $expected) {
+            $other  = $this->writeBalanceSheet("Оборотно-сальдовая ведомость {$title}");
+            $result = $this->reader()->turnover($other, '3210', 'credit');
+            @unlink($other);
+
+            $this->assertSame($expected, $result->period?->label(), $title);
+        }
+    }
+
+    /** Конец раньше начала: не гадаем, какой месяц имели в виду. */
+    public function test_reversed_range_of_months_is_refused(): void
+    {
+        $other = $this->writeBalanceSheet('Оборотно-сальдовая ведомость за Ноябрь 2026 г. - Ноябрь 2025 г.');
+
+        $result = $this->reader()->turnover($other, '3210', 'credit');
+
+        @unlink($other);
+        $this->assertSame(DocumentValue::WRONG_DOC, $result->status);
+        $this->assertNull($result->period);
+    }
+
     /** Май не должен путаться с мартом: у них общее начало. */
     public function test_may_is_not_confused_with_march(): void
     {

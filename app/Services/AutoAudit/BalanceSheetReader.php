@@ -508,12 +508,26 @@ class BalanceSheetReader
     /**
      * Период ведомости из её заголовка.
      *
-     * 1С пишет его двумя способами: словами («за Июль 2026 г.») и датами
-     * («за 01.07.2026 - 31.07.2026»). Понимаем оба, и не понимаем — так и говорим:
+     * 1С пишет его словами («за Июль 2026 г.»), словами от месяца до месяца («за Ноябрь
+     * 2025 г. - Ноябрь 2026 г.») и датами («за 01.07.2026 - 31.07.2026»). Понимаем все
+     * три, и не понимаем — так и говорим:
      * догадка о периоде хуже отказа, потому что дальше по нему подбирают пару.
      */
     private function period(string $head): ?DocumentPeriod
     {
+        // Раньше одного месяца: иначе от «за Ноябрь 2025 г. - Ноябрь 2026 г.» оставался бы
+        // ноябрь 2025, а ведомость за два месяца сошла бы за месячную.
+        $month = '(' . implode('|', self::MONTHS) . ')[а-яё]*';
+
+        if (preg_match('/за\s+' . $month . '(?:\s+(\d{4}))?(?:\s*г(?:\.|ода?)?)?\s*[-–—]\s*' . $month . '\s+(\d{4})/u', $head, $m)) {
+            // «за Январь - Сентябрь 2026 г.»: год один на оба месяца.
+            $from = DocumentPeriod::of((int) ($m[2] ?: $m[4]), $this->monthNumber($m[1]));
+            $to   = DocumentPeriod::of((int) $m[4], $this->monthNumber($m[3]));
+
+            // Конец раньше начала: опечатка в шапке, гадать не станем.
+            return $from->from->lessThanOrEqualTo($to->from) ? new DocumentPeriod($from->from, $to->to) : null;
+        }
+
         foreach (self::MONTHS as $number => $stem) {
             // «за Июль 2026», «за Июля 2026 г.» — год обязателен, иначе это не период.
             if (preg_match('/за\s+' . $stem . '[а-яё]*\s+(\d{4})/u', $head, $m)) {
@@ -531,6 +545,18 @@ class BalanceSheetReader
         }
 
         return null;
+    }
+
+    /** Номер месяца по его корню в нижнем регистре: «ноябр» => 11. */
+    private function monthNumber(string $stem): int
+    {
+        foreach (self::MONTHS as $number => $pattern) {
+            if (preg_match('/^' . $pattern . '$/u', $stem)) {
+                return $number;
+            }
+        }
+
+        throw new \LogicException("Неизвестный месяц «{$stem}»");
     }
 
     /**
