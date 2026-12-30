@@ -378,10 +378,21 @@ class AutoAuditVatTest extends TestCase
     public function test_months_before_the_check_appeared_are_skipped(): void
     {
         $client = $this->client('osno');
-        $this->attachReport($client, 'vat-nov.pdf', 1500.00, [2026, 11]);
-        $this->attachRegistry($client, 'esf-nov.xlsx', 1000.00, [2026, 11]);
+        $this->attachReport($client, 'vat-oct.pdf', 1500.00, [2026, 10]);
+        $this->attachRegistry($client, 'esf-oct.xlsx', 1000.00, [2026, 10]);
 
         $this->assertCount(0, $this->runAudit());
+    }
+
+    /** Ноябрь 2026 первый месяц для №13, №14 и №16. */
+    public function test_november_is_the_first_checked_month(): void
+    {
+        $client = $this->client('osno');
+        $this->attachSheet($client, 'osv-nov.xlsx', ['6110' => 1000.00], [2026, 11]);
+        $this->attachReport($client, 'vat-nov.pdf', 1000.00, [2026, 11]);
+        $this->attachRegistry($client, 'esf-nov.xlsx', 1000.00, [2026, 11]);
+
+        $this->assertSame(['13', '16'], $this->runAudit()->pluck('rule')->reject('14')->sort()->values()->all());
     }
 
     /** БП «Отчет НДС» в фирме не помечен: №16 не идёт, остальное как было. */

@@ -212,9 +212,9 @@ class AutoAuditClosingBalanceTest extends TestCase
         $this->assertNull($row->left_value);
     }
 
-    public function test_november_and_partial_service_are_skipped(): void
+    public function test_october_and_partial_service_are_skipped(): void
     {
-        $this->sheet($this->client('usn_en'), 'nov.xlsx', ['0000: остаток 50,00 по дебету'], 50.0, [2026, 11]);
+        $this->sheet($this->client('usn_en'), 'oct.xlsx', ['0000: остаток 50,00 по дебету'], 50.0, [2026, 10]);
 
         $partial = $this->client('usn_en');
         $partial->update(['serves_payroll' => false]);

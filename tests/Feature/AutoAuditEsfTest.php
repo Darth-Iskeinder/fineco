@@ -33,7 +33,7 @@ use Tests\TestCase;
  * EsfRegistryReaderTest. Здесь важно, кто попадает в проверку (режим УСН и ОСН), как
  * реестр встаёт в пару с ведомостью и что видит человек, когда реестр не сходится сам с собой.
  *
- * Проверка смотрит периоды с декабря 2026 (from), поэтому месяцы тут декабрь и 2027 год.
+ * Проверка смотрит периоды с ноября 2026 (from), поэтому месяцы тут декабрь и 2027 год.
  */
 class AutoAuditEsfTest extends TestCase
 {
@@ -194,8 +194,8 @@ class AutoAuditEsfTest extends TestCase
     public function test_months_before_the_check_appeared_are_skipped(): void
     {
         $client = $this->client('usn_en');
-        $this->attachSheet($client, 'osv-nov.xlsx', ['6110' => 1500.00], [2026, 11]);
-        $this->attachRegistry($client, 'esf-nov.xlsx', 1000.00, [2026, 11]);
+        $this->attachSheet($client, 'osv-oct.xlsx', ['6110' => 1500.00], [2026, 10]);
+        $this->attachRegistry($client, 'esf-oct.xlsx', 1000.00, [2026, 10]);
 
         $this->assertCount(0, $this->rule13($this->runAudit()));
     }
