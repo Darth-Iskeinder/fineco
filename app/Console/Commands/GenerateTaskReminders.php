@@ -138,7 +138,7 @@ class GenerateTaskReminders extends Command
             ->flatMap(fn ($c) => $c->estimates->flatMap->rootItems->pluck('service_id'))
             ->filter()->unique()->values();
         $services = $serviceIds->isNotEmpty()
-            ? Service::whereIn('id', $serviceIds)->get()->keyBy('id')
+            ? Service::whereIn('id', $serviceIds)->with('pastSchedules')->get()->keyBy('id')
             : collect();
 
         // Сотрудники: для резолва исполнителя позиции (assignee) и проверки активности при прунинге.

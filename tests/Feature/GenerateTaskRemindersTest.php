@@ -126,7 +126,8 @@ class GenerateTaskRemindersTest extends TestCase
 
     public function test_skips_service_without_schedule(): void
     {
-        $this->service->update(['periodicity' => null, 'start_month' => null, 'start_day' => null]);
+        // Без срока с самого начала: обычный update() был бы сменой срока, она работает со следующего месяца.
+        $this->service->fill(['periodicity' => null, 'start_month' => null, 'start_day' => null])->saveQuietly();
 
         $this->generate();
 

@@ -82,7 +82,7 @@ final class PlannedTaskWalk
             ->flatMap(fn ($c) => $c->estimates->first()?->rootItems ?? collect())
             ->pluck('service_id')->filter()->unique()->values();
         $services = $serviceIds->isNotEmpty()
-            ? Service::whereIn('id', $serviceIds)->get()->keyBy('id')
+            ? Service::whereIn('id', $serviceIds)->with('pastSchedules')->get()->keyBy('id')
             : collect();
 
         // Ключ лога это «слот» (year-month-item[-дата для weekly]). После переназначения

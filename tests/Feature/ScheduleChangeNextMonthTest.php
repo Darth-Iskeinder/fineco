@@ -153,7 +153,7 @@ class ScheduleChangeNextMonthTest extends TestCase
 
     public function test_month_to_quarter_keeps_past_debt(): void
     {
-        $this->service->update(self::MONTHLY);
+        $this->service->fill(self::MONTHLY)->saveQuietly(); // начальный срок, не смена
         $this->change(self::QUARTERLY);
 
         Carbon::setTestNow('2027-04-02 10:00:00');
@@ -164,7 +164,7 @@ class ScheduleChangeNextMonthTest extends TestCase
 
     public function test_new_day_works_from_next_month(): void
     {
-        $this->service->update(self::MONTHLY);
+        $this->service->fill(self::MONTHLY)->saveQuietly(); // начальный срок, не смена
         $this->change(['start_day' => [25]] + self::MONTHLY);
 
         Carbon::setTestNow('2027-02-10 10:00:00');
@@ -174,7 +174,7 @@ class ScheduleChangeNextMonthTest extends TestCase
     /** У недельных до смены слот это дата, после смены месяц: kind берётся у каждой даты свой. */
     public function test_week_to_month(): void
     {
-        $this->service->update(['periodicity' => 'Еженедельно', 'start_month' => null, 'start_day' => [1]]);
+        $this->service->fill(['periodicity' => 'Еженедельно', 'start_month' => null, 'start_day' => [1]])->saveQuietly();
         $this->change(self::MONTHLY);
 
         Carbon::setTestNow('2027-02-10 10:00:00');
@@ -262,5 +262,95 @@ class ScheduleChangeNextMonthTest extends TestCase
             CarbonImmutable::parse('2026-10-01'), CarbonImmutable::parse('2027-02-28'),
         );
         $this->assertSame(['2026-10-20', '2027-01-20', '2027-02-17'], array_keys($dues));
+    }
+
+    // ---- каталог ----
+
+    /** Клиент без своего срока: каталог поменяли в январе, новое идёт с февраля. */
+    public function test_catalog_change_works_from_next_month(): void
+    {
+        $this->service->update(self::MONTHLY);
+        $this->assertSame(['2026-07-20', '2026-10-20', '2027-01-20'], $this->screen());
+
+        Carbon::setTestNow('2027-02-10 10:00:00');
+        $expected = ['2026-10-20', '2027-01-20', '2027-02-17'];
+        $this->assertSame($expected, $this->screen());
+        $this->assertSame($expected, $this->walk());
+
+        $this->artisan('tasks:generate', ['--tenant' => $this->client->tenant_id, '--horizon' => 15])->assertSuccessful();
+        $reminders = TaskReminder::where('client_id', $this->client->id)->orderBy('due_date')->get()
+            ->map(fn ($r) => $r->due_date->toDateString())->all();
+        $this->assertSame($expected, array_slice($reminders, -3));
+    }
+
+    public function test_catalog_change_taken_back_leaves_no_trace(): void
+    {
+        $this->service->update(self::MONTHLY);
+        $this->service->update(['start_day' => [5]]);
+        $this->assertSame(1, $this->service->pastSchedules()->count());
+
+        $this->service->update(self::QUARTERLY);
+        $this->assertSame(0, $this->service->pastSchedules()->count());
+    }
+
+    public function test_catalog_change_does_not_touch_client_with_own_schedule(): void
+    {
+        $this->client->serviceSchedules()->create(['service_id' => $this->service->id] + self::MONTHLY);
+        $before = $this->screen();
+
+        $this->service->update(['start_day' => [5]]);
+
+        $this->assertSame($before, $this->screen());
+    }
+
+    /** Каталог и клиента поменяли в одном месяце: январь всё равно по самому первому сроку. */
+    public function test_catalog_and_client_changed_in_the_same_month(): void
+    {
+        $this->service->update(self::MONTHLY);
+        $this->change(self::MONTHLY); // тот же срок, но уже свой: прошлое терять нельзя
+
+        Carbon::setTestNow('2027-02-10 10:00:00');
+        $this->assertSame(['2026-10-20', '2027-01-20', '2027-02-17'], $this->screen());
+        $this->assertSame(['2026-10-20', '2027-01-20', '2027-02-17'], $this->walk());
+    }
+
+    /** Каталог меняли в январе, клиент ушёл на свой срок в марте: оба перехода на месте. */
+    public function test_client_leaves_catalog_that_already_has_history(): void
+    {
+        $this->service->update(self::MONTHLY);
+        Carbon::setTestNow('2027-03-10 10:00:00');
+        $this->change(['start_day' => [25]] + self::MONTHLY);
+
+        Carbon::setTestNow('2027-04-10 10:00:00');
+        $expected = ['2026-10-20', '2027-01-20', '2027-02-17', '2027-03-17', '2027-04-25'];
+        $this->assertSame($expected, $this->screen());
+        $this->assertSame($expected, $this->walk());
+    }
+
+    /** Клиент вернулся к каталогу, пока шёл по своему сроку каталог менялся. */
+    public function test_client_returns_to_catalog_that_changed_meanwhile(): void
+    {
+        $this->client->serviceSchedules()->create(['service_id' => $this->service->id, 'start_day' => [25]] + self::MONTHLY);
+        $this->service->update(self::MONTHLY);
+        Carbon::setTestNow('2027-02-10 10:00:00');
+        $this->change(null);
+
+        Carbon::setTestNow('2027-03-10 10:00:00');
+        $this->assertSame(['2027-01-25', '2027-02-25', '2027-03-17'], array_slice($this->screen(), -3));
+    }
+
+    public function test_service_outside_estimates_remembers_nothing(): void
+    {
+        $service = Service::create(['name' => 'Свободный ' . uniqid(), 'cost' => 0] + self::QUARTERLY);
+        $service->update(self::MONTHLY);
+
+        $this->assertSame(0, $service->pastSchedules()->count());
+    }
+
+    public function test_renaming_service_is_not_a_schedule_change(): void
+    {
+        $this->service->update(['name' => 'Новое имя ' . uniqid()] + self::QUARTERLY);
+
+        $this->assertSame(0, $this->service->pastSchedules()->count());
     }
 }

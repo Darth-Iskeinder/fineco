@@ -25,6 +25,7 @@ class TenantSchemaTest extends TestCase
         'client_employee',
         'client_service_schedules',
         'client_past_schedules',
+        'service_past_schedules',
         'employees',
         'employee_module',
         'estimates',

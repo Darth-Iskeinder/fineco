@@ -15,6 +15,17 @@ class Service extends Model
 {
     use HasFactory, BelongsToTenant;
 
+    protected static function booted(): void
+    {
+        // Здесь, а не в контроллере: срок БП могут поменять с любого экрана или из консоли.
+        // До записи, а не после: не запомнился прежний срок, значит и новый не сохранится.
+        static::updating(function (Service $service) {
+            if ($service->isDirty(['periodicity', 'start_month', 'start_day'])) {
+                $service->rememberPreviousSchedule();
+            }
+        });
+    }
+
     /**
      * Особые условия БП: колонка услуги => [label, client (колонка-триггер у клиента), color].
      * По этому конфигу генерируются: галочки в форме БП, бейджи, подтягивание в смету и секции.
@@ -611,24 +622,54 @@ class Service extends Model
         $to   = CarbonImmutable::parse($to)->startOfDay();
         $dues = [];
 
-        $add = function (array $r, CarbonImmutable $start, CarbonImmutable $end) use (&$dues) {
+        foreach ($this->scheduleTimeline($override, $past) as [$until, $r]) {
+            if ($until && $until->lt($from)) {
+                continue;
+            }
             $kind = static::kindForPeriodicity($r['periodicity']);
-            foreach (static::computeDueDates($kind, $r['months'], $r['days'], $start, $end) as $due) {
+            foreach (static::computeDueDates($kind, $r['months'], $r['days'], $from, $until?->min($to) ?? $to) as $due) {
                 $dues[] = [$due, $kind];
             }
+            $from = $until?->addDay();
+        }
+
+        return $dues;
+    }
+
+    /**
+     * Сроки БП у клиента по порядку: [действовал до (включительно), срок]. У нынешнего
+     * срока конца нет, он последний. Пока клиент шёл по каталогу, берём историю каталога.
+     *
+     * @return array<int, array{0: ?CarbonImmutable, 1: array{periodicity: ?string, months: int[], days: int[]}}>
+     */
+    private function scheduleTimeline(?ClientServiceSchedule $override, ?iterable $past): array
+    {
+        $timeline = [];
+        $after    = null; // конец предыдущего отрезка
+
+        $catalogUntil = function (?CarbonImmutable $until) use (&$timeline, &$after) {
+            foreach ($this->pastSchedules as $row) {
+                if ($after && $row->valid_to->lte($after)) {
+                    continue;
+                }
+                if ($until && $row->valid_to->gte($until)) {
+                    $timeline[] = [$until, $row->resolved()];
+
+                    return;
+                }
+                $timeline[] = [$row->valid_to, $row->resolved()];
+            }
+            $timeline[] = [$until, $this->resolveForClient(null)];
         };
 
         foreach ($past ?? [] as $row) {
-            if ($row->valid_to->lt($from)) {
-                continue;
-            }
-            $add($row->resolved(), $from, $row->valid_to->min($to));
-            $from = $row->valid_to->addDay();
+            $row->from_catalog ? $catalogUntil($row->valid_to) : $timeline[] = [$row->valid_to, $row->resolved()];
+            $after = $row->valid_to;
         }
 
-        $add($this->resolveForClient($override), $from, $to);
+        $override ? $timeline[] = [null, $this->resolveForClient($override)] : $catalogUntil(null);
 
-        return $dues;
+        return $timeline;
     }
 
     /** Только даты из duesForClient: там, где kind не нужен. */
@@ -644,13 +685,68 @@ class Service extends Model
      */
     public function scheduleForClientOn(?ClientServiceSchedule $override, ?iterable $past, CarbonInterface $date): array
     {
-        foreach ($past ?? [] as $row) {
-            if ($row->valid_to->toDateString() >= $date->toDateString()) {
-                return $row->resolved();
+        foreach ($this->scheduleTimeline($override, $past) as [$until, $r]) {
+            if (!$until || $until->toDateString() >= $date->toDateString()) {
+                return $r;
             }
         }
+    }
 
-        return $this->resolveForClient($override);
+    /** Прежние сроки этого БП в каталоге, по порядку. */
+    public function pastSchedules(): HasMany
+    {
+        return $this->hasMany(ServicePastSchedule::class)->orderBy('valid_to');
+    }
+
+    /**
+     * Запомнить срок каталога, который действует до конца этого месяца: новый заработает
+     * со следующего. За месяц могут править несколько раз, настоящим был первый. Вернули
+     * его же: смены не было. Правило то же, что у срока клиента (ClientScheduleOverride).
+     */
+    private function rememberPreviousSchedule(): void
+    {
+        $old = static::resolveScheduleRaw(null, $this->getOriginal('periodicity'), $this->getOriginal('start_month'), $this->getOriginal('start_day'));
+        $new = $this->resolveForClient(null);
+
+        if (static::sameSchedule($old, $new)) {
+            return;
+        }
+
+        $until   = CarbonImmutable::now()->endOfMonth()->toDateString();
+        $pending = $this->pastSchedules()->whereDate('valid_to', $until)->first();
+
+        if ($pending) {
+            if (static::sameSchedule($pending->resolved(), $new)) {
+                $pending->delete();
+            }
+        } elseif (EstimateItem::where('service_id', $this->id)->exists()) {
+            // БП, которого нет ни в одной смете, задач не давал: помнить нечего.
+            $this->pastSchedules()->create([
+                'periodicity' => $old['periodicity'],
+                'start_month' => $old['months'],
+                'start_day'   => $old['days'],
+                'valid_to'    => $until,
+                'changed_by'  => auth('employee')->id(),
+            ]);
+        }
+
+        $this->unsetRelation('pastSchedules');
+    }
+
+    /** Один и тот же срок: порядок месяцев и дней не важен, у помесячных месяцы не в счёт. */
+    public static function sameSchedule(array $a, array $b): bool
+    {
+        $norm = function (array $r): array {
+            $kind   = static::kindForPeriodicity($r['periodicity']);
+            $months = in_array($kind, ['quarterly', 'yearly'], true) ? $r['months'] : [];
+            $days   = $r['days'];
+            sort($months);
+            sort($days);
+
+            return [$r['periodicity'] ?: null, $months, $days];
+        };
+
+        return $norm($a) === $norm($b);
     }
 
     /** Подписи срока выполнения с учётом override клиента (для показа в смете). */

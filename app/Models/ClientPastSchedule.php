@@ -9,8 +9,8 @@ use Illuminate\Database\Eloquent\Model;
  * Прежний срок БП у клиента: действовал до valid_to включительно.
  *
  * Пишет ClientScheduleOverride::save при смене срока, читает Service::duesForClient.
- * Здесь лежит сам срок, даже если раньше клиент шёл по каталогу: прошлое не должно
- * зависеть от того, что в каталоге поправят потом.
+ * from_catalog значит, что клиент тогда шёл по каталогу: сроки берутся из истории
+ * каталога, а записанный здесь срок остаётся для справки.
  */
 class ClientPastSchedule extends Model
 {
@@ -24,12 +24,14 @@ class ClientPastSchedule extends Model
         'start_day',
         'valid_to',
         'changed_by',
+        'from_catalog',
     ];
 
     protected $casts = [
         'start_month' => 'array',
         'start_day'   => 'array',
         'valid_to'    => 'immutable_date',
+        'from_catalog' => 'boolean',
     ];
 
     /** @return array{periodicity: ?string, months: int[], days: int[]} */

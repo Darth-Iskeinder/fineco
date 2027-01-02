@@ -707,7 +707,7 @@ class BuhTasksController extends Controller
             ->pluck('service_id')->filter()->unique()->values();
 
         return $serviceIds->isNotEmpty()
-            ? Service::whereIn('id', $serviceIds)->get()->keyBy('id')
+            ? Service::whereIn('id', $serviceIds)->with('pastSchedules')->get()->keyBy('id')
             : collect();
     }
 
@@ -1037,8 +1037,6 @@ class BuhTasksController extends Controller
         $fromIdx = $lookbackStart->year * 12 + $lookbackStart->month;
         $toIdx   = min($curMonthIdx, $itemCeiling->year * 12 + $itemCeiling->month);
 
-        $currentKind = $service ? Service::kindForPeriodicity($service->resolveForClient($override)['periodicity']) : null;
-
         foreach ($itemSlots as $key) {
             if (isset($taken[$key])) {
                 continue;
@@ -1051,8 +1049,10 @@ class BuhTasksController extends Controller
                 continue;
             }
 
-            $due = $log->due_date ? CarbonImmutable::parse($log->due_date) : null;
-            $occurrences[] = [(int) $log->year, (int) $log->month, $due?->toDateString(), $due ? (int) $due->day : null, $due, $due?->toDateString(), $currentKind];
+            $due  = $log->due_date ? CarbonImmutable::parse($log->due_date) : null;
+            $was  = $service?->scheduleForClientOn($override, $past, $due ?? CarbonImmutable::create((int) $log->year, (int) $log->month, 1));
+            $kind = Service::kindForPeriodicity($was['periodicity'] ?? null);
+            $occurrences[] = [(int) $log->year, (int) $log->month, $due?->toDateString(), $due ? (int) $due->day : null, $due, $due?->toDateString(), $kind];
         }
 
         return $occurrences;

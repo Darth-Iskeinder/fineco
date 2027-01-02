@@ -178,7 +178,7 @@ class MonthClosingBoard
             ->get();
 
         $items    = $clients->flatMap(fn (Client $c) => $c->estimates->first()?->rootItems ?? collect());
-        $services = Service::whereIn('id', $items->pluck('service_id')->filter()->unique()->values())->get()->keyBy('id');
+        $services = Service::whereIn('id', $items->pluck('service_id')->filter()->unique()->values())->with('pastSchedules')->get()->keyBy('id');
         $logs     = $this->logs($items->pluck('id')->all(), $taskFrom, $taskTo);
 
         // Автоаудит: карточке нужна клетка целиком (статус и пояснение), таблице хватает

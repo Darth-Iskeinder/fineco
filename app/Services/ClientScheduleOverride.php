@@ -66,12 +66,7 @@ class ClientScheduleOverride
             ->where('service_id', $service->id)
             ->first();
 
-        self::rememberPrevious(
-            $client,
-            $service,
-            $service->resolveForClient($current),
-            $service->resolveForClient($attrs === null ? null : new ClientServiceSchedule($attrs)),
-        );
+        self::rememberPrevious($client, $service, $current, $attrs === null ? null : new ClientServiceSchedule($attrs));
 
         if ($attrs === null) {
             ClientServiceSchedule::where('client_id', $client->id)
@@ -93,9 +88,11 @@ class ClientScheduleOverride
      * За месяц срок могут править несколько раз: запоминаем только первый, он и был
      * настоящим, остальные не успели начать действовать. Вернули его же: смены не было.
      */
-    private static function rememberPrevious(Client $client, Service $service, array $old, array $new): void
+    private static function rememberPrevious(Client $client, Service $service, ?ClientServiceSchedule $old, ?ClientServiceSchedule $new): void
     {
-        if (self::sameSchedule($old, $new)) {
+        $resolved = $service->resolveForClient($old);
+
+        if (self::sameSource($service, $old === null, $resolved, $new)) {
             return;
         }
 
@@ -107,7 +104,7 @@ class ClientScheduleOverride
             ->first();
 
         if ($pending) {
-            if (self::sameSchedule($pending->resolved(), $new)) {
+            if (self::sameSource($service, $pending->from_catalog, $pending->resolved(), $new)) {
                 $pending->delete();
             }
 
@@ -126,28 +123,28 @@ class ClientScheduleOverride
         ClientPastSchedule::create([
             'client_id'   => $client->id,
             'service_id'  => $service->id,
-            'periodicity' => $old['periodicity'],
-            'start_month' => $old['months'],
-            'start_day'   => $old['days'],
+            'periodicity' => $resolved['periodicity'],
+            'start_month' => $resolved['months'],
+            'start_day'   => $resolved['days'],
             'valid_to'    => $until,
             'changed_by'  => auth('employee')->id(),
+            'from_catalog' => $old === null,
         ]);
     }
 
-    /** Один и тот же срок: порядок месяцев и дней не важен, у помесячных месяцы не в счёт. */
-    private static function sameSchedule(array $a, array $b): bool
+    /**
+     * Смены не было: клиент и раньше, и теперь идёт по каталогу, или срок тот же самый.
+     * Переход между своим сроком и каталогом с тем же числом сменой не считаем, только
+     * пока у каталога нет своей истории: иначе прошлое у них разное.
+     */
+    private static function sameSource(Service $service, bool $wasCatalog, array $was, ?ClientServiceSchedule $new): bool
     {
-        $norm = function (array $r): array {
-            $kind   = Service::kindForPeriodicity($r['periodicity']);
-            $months = in_array($kind, ['quarterly', 'yearly'], true) ? $r['months'] : [];
-            $days   = $r['days'];
-            sort($months);
-            sort($days);
+        if ($wasCatalog && $new === null) {
+            return true;
+        }
 
-            return [$r['periodicity'] ?: null, $months, $days];
-        };
-
-        return $norm($a) === $norm($b);
+        return Service::sameSchedule($was, $service->resolveForClient($new))
+            && ($wasCatalog === ($new === null) || $service->pastSchedules->isEmpty());
     }
 
     /**

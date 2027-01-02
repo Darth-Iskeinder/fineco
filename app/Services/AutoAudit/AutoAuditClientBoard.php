@@ -142,7 +142,7 @@ class AutoAuditClientBoard
             }
         }
 
-        $services = $sides ? Service::whereIn('id', array_keys($sides))->get()->keyBy('id') : collect();
+        $services = $sides ? Service::whereIn('id', array_keys($sides))->with('pastSchedules')->get()->keyBy('id') : collect();
 
         $clients = Client::query()
             ->when($details, fn (Builder $q) => $q->whereKey($clientId))
