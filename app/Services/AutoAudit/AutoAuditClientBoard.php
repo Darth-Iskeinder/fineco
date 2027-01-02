@@ -149,6 +149,7 @@ class AutoAuditClientBoard
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'pastSchedules',
                 'taxSystem:id,code',
                 'estimates.rootItems' => fn ($q) => $q->whereIn('service_id', array_keys($sides) ?: [0]),
             ])
@@ -258,6 +259,7 @@ class AutoAuditClientBoard
     ): array {
         [$from, $to] = $this->clientWindow($client, $taskFrom, $taskTo);
         $overrides   = $client->serviceSchedules->keyBy('service_id');
+        $past        = $client->pastSchedules->groupBy('service_id');
         $tasks       = [];
         $seen        = [];
 
@@ -271,7 +273,7 @@ class AutoAuditClientBoard
             $itemFrom = $item->tasksStartFrom()?->max($from) ?? $from;
             $itemTo   = $item->tasksEndAt()?->min($to) ?? $to;
             $dues     = $itemFrom->lte($itemTo)
-                ? $service->dueDatesForClient($overrides->get($item->service_id), $itemFrom, $itemTo)
+                ? $service->dueDatesForClient($overrides->get($item->service_id), $itemFrom, $itemTo, $past->get($item->service_id))
                 : [];
 
             foreach ($dues as $due) {

@@ -79,8 +79,7 @@ class MonthClosingBoard
     /** Группа БП с налогами и отчётами. Сравниваем через taxKey(): «е» и «ё», регистр, пробелы. */
     public const TAX_GROUP = 'Налоги и отчетность';
 
-    /** Разобранное расписание БП, сроки по отрезку и месяц работы по месяцу задачи: кеш на один расчёт. */
-    private array $schedules = [];
+    /** Сроки БП по отрезку и месяц работы по месяцу задачи: кеш на один расчёт. */
     private array $dueCache  = [];
     private array $periods   = [];
 
@@ -168,6 +167,7 @@ class MonthClosingBoard
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'pastSchedules',
                 'taxSystem:id,code',
                 // Только нужные колонки: у Fineco 2000 позиций, лишнее заметно на скорости.
                 'estimates.rootItems' => fn ($q) => $q->whereNull('parent_id')->orderBy('sort_order')
@@ -296,6 +296,7 @@ class MonthClosingBoard
 
         [$from, $to] = $this->clientWindow($client, $taskFrom, $taskTo);
         $overrides   = $client->serviceSchedules->keyBy('service_id');
+        $past        = $client->pastSchedules->groupBy('service_id');
         $tasks       = [];
         $used        = [];
 
@@ -320,12 +321,12 @@ class MonthClosingBoard
                 continue;
             }
 
-            [$weekly, $dues] = $this->dues($service, $overrides->get($item->service_id), $itemFrom, $itemTo);
+            $dues     = $this->dues($service, $overrides->get($item->service_id), $past->get($item->service_id), $itemFrom, $itemTo);
             $name     = $this->taskName($item);
             $assignee = (int) ($item->assignee_id ?? 0) ?: null;
             $tax      = self::isTaxGroup($service->service_group);
 
-            foreach ($dues as $date => $due) {
+            foreach ($dues as $date => [$due, $weekly]) {
                 // Недельных в месяце несколько, их различает дата. У помесячных дата в журнале
                 // бывает, а бывает и нет: тогда ищем по месяцу (как дашборд).
                 $log   = $logs['byDate']["{$item->id}:{$date}"] ?? null;
@@ -384,36 +385,30 @@ class MonthClosingBoard
     }
 
     /**
-     * Сроки БП за отрезок, ключ 'Y-m-d'. То же, что Service::dueDatesForClient, но расписание
-     * БП разбирается один раз, а сроки без особого расписания клиента считаются один раз на
-     * отрезок: у большинства клиентов отрезок одинаковый, и это главная экономия.
+     * Сроки БП за отрезок, ключ 'Y-m-d'. Считает Service::duesForClient, а здесь сроки по
+     * каталогу запоминаются на отрезок: у большинства клиентов отрезок одинаковый, и это
+     * главная экономия. Свой или прежний срок клиента общим не бывает, его не запоминаем.
      *
-     * @return array{0: bool, 1: array<string, CarbonImmutable>} [недельный ли, сроки]
+     * @return array<string, array{0: CarbonImmutable, 1: bool}> дата => [срок, недельный ли]
      */
-    private function dues(Service $service, ?ClientServiceSchedule $override, CarbonImmutable $from, CarbonImmutable $to): array
+    private function dues(Service $service, ?ClientServiceSchedule $override, ?Collection $past, CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $schedule = $override
-            ? $service->resolveForClient($override)
-            : ($this->schedules[$service->id] ??= $service->resolveForClient(null));
-        $kind = Service::kindForPeriodicity($schedule['periodicity']);
-        $key  = $override ? null : "{$service->id}:{$from->timestamp}:{$to->timestamp}";
+        $key = $override || $past ? null : "{$service->id}:{$from->timestamp}:{$to->timestamp}";
 
         if ($key !== null && isset($this->dueCache[$key])) {
             return $this->dueCache[$key];
         }
 
         $dues = [];
-        foreach (Service::computeDueDates($kind, $schedule['months'], $schedule['days'], $from, $to) as $due) {
-            $dues[$due->toDateString()] = $due;
+        foreach ($service->duesForClient($override, $past, $from, $to) as [$due, $kind]) {
+            $dues[$due->toDateString()] = [$due, $kind === 'weekly'];
         }
-
-        $result = [$kind === 'weekly', $dues];
 
         if ($key !== null) {
-            $this->dueCache[$key] = $result;
+            $this->dueCache[$key] = $dues;
         }
 
-        return $result;
+        return $dues;
     }
 
     private function taskName(EstimateItem $item): string

@@ -453,6 +453,12 @@ class Client extends Model
         return $this->hasMany(ClientServiceSchedule::class);
     }
 
+    /** Прежние сроки БП этого клиента, по порядку: прошлые месяцы считаются по ним. */
+    public function pastSchedules(): HasMany
+    {
+        return $this->hasMany(ClientPastSchedule::class)->orderBy('valid_to');
+    }
+
     public function employees(): BelongsToMany
     {
         $relation = $this->belongsToMany(Employee::class, 'client_employee')->withTimestamps();

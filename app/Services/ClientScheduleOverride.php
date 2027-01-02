@@ -3,8 +3,11 @@
 namespace App\Services;
 
 use App\Models\Client;
+use App\Models\ClientPastSchedule;
 use App\Models\ClientServiceSchedule;
+use App\Models\EstimateItem;
 use App\Models\Service;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 
@@ -51,9 +54,25 @@ class ClientScheduleOverride
         ];
     }
 
-    /** Записать расписание; null значит «сбросить к расписанию из каталога». */
+    /**
+     * Записать расписание; null значит «сбросить к расписанию из каталога».
+     *
+     * Новый срок работает со следующего месяца: прежний запоминаем до конца этого,
+     * и прошлые месяцы со сданными задачами остаются как были.
+     */
     public static function save(Client $client, Service $service, ?array $attrs): void
     {
+        $current = ClientServiceSchedule::where('client_id', $client->id)
+            ->where('service_id', $service->id)
+            ->first();
+
+        self::rememberPrevious(
+            $client,
+            $service,
+            $service->resolveForClient($current),
+            $service->resolveForClient($attrs === null ? null : new ClientServiceSchedule($attrs)),
+        );
+
         if ($attrs === null) {
             ClientServiceSchedule::where('client_id', $client->id)
                 ->where('service_id', $service->id)
@@ -66,6 +85,69 @@ class ClientScheduleOverride
             ['client_id' => $client->id, 'service_id' => $service->id],
             $attrs,
         );
+    }
+
+    /**
+     * Запомнить срок, который действует до конца этого месяца.
+     *
+     * За месяц срок могут править несколько раз: запоминаем только первый, он и был
+     * настоящим, остальные не успели начать действовать. Вернули его же: смены не было.
+     */
+    private static function rememberPrevious(Client $client, Service $service, array $old, array $new): void
+    {
+        if (self::sameSchedule($old, $new)) {
+            return;
+        }
+
+        $until = CarbonImmutable::now()->endOfMonth()->toDateString();
+
+        $pending = ClientPastSchedule::where('client_id', $client->id)
+            ->where('service_id', $service->id)
+            ->whereDate('valid_to', $until)
+            ->first();
+
+        if ($pending) {
+            if (self::sameSchedule($pending->resolved(), $new)) {
+                $pending->delete();
+            }
+
+            return;
+        }
+
+        // БП ещё не было в смете: задач по прежнему сроку не существовало, помнить нечего.
+        $wasInEstimate = EstimateItem::where('service_id', $service->id)
+            ->whereHas('estimate', fn ($q) => $q->where('client_id', $client->id))
+            ->exists();
+
+        if (!$wasInEstimate) {
+            return;
+        }
+
+        ClientPastSchedule::create([
+            'client_id'   => $client->id,
+            'service_id'  => $service->id,
+            'periodicity' => $old['periodicity'],
+            'start_month' => $old['months'],
+            'start_day'   => $old['days'],
+            'valid_to'    => $until,
+            'changed_by'  => auth('employee')->id(),
+        ]);
+    }
+
+    /** Один и тот же срок: порядок месяцев и дней не важен, у помесячных месяцы не в счёт. */
+    private static function sameSchedule(array $a, array $b): bool
+    {
+        $norm = function (array $r): array {
+            $kind   = Service::kindForPeriodicity($r['periodicity']);
+            $months = in_array($kind, ['quarterly', 'yearly'], true) ? $r['months'] : [];
+            $days   = $r['days'];
+            sort($months);
+            sort($days);
+
+            return [$r['periodicity'] ?: null, $months, $days];
+        };
+
+        return $norm($a) === $norm($b);
     }
 
     /**

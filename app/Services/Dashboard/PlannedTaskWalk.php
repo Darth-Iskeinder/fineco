@@ -68,6 +68,7 @@ final class PlannedTaskWalk
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'pastSchedules',
                 'estimates' => fn ($q) => $q->with(['rootItems' => fn ($q2) => $q2
                     ->whereNull('parent_id')
                     ->orderBy('sort_order'),
@@ -155,6 +156,7 @@ final class PlannedTaskWalk
 
         [$clientFrom, $clientTo] = $this->clientWindow($client);
         $overrides = $client->serviceSchedules->keyBy('service_id');
+        $past      = $client->pastSchedules->groupBy('service_id');
 
         foreach ($items as $item) {
             $assigneeId = (int) ($item->assignee_id ?? $client->responsible_employee_id);
@@ -176,33 +178,37 @@ final class PlannedTaskWalk
 
             $service  = $item->service_id ? $this->services->get($item->service_id) : null;
             $override = $service ? $overrides->get($item->service_id) : null;
-            $resolved = $service ? $service->resolveForClient($override) : null;
-            $kind     = $resolved ? Service::kindForPeriodicity($resolved['periodicity']) : null;
+            $itemPast = $service ? $past->get($item->service_id) : null;
 
-            // Экземпляры задачи: [год, месяц, срок|null]
+            // Экземпляры задачи: [год, месяц, срок|null, kind|null]
             $occurrences = [];
-            if (!empty($resolved['periodicity'])) {
+            if ($service) {
                 // Рабочий период самого БП, как в БухЗадачнике: архивный не даёт задач после
                 // месяца архивации, вернувшийся до месяца возврата. Без этого за простой БП
                 // копилась просрочка, которой на экране задач нет (04.12.2026).
                 [$bpFrom, $bpTo] = $service->workPeriod();
                 $bpStart = $bpFrom && $bpFrom->gt($itemFrom) ? $bpFrom : $itemFrom;
                 $bpEnd   = $bpTo && $bpTo->lt($itemTo) ? $bpTo : $itemTo;
-                foreach ($bpEnd->lt($bpStart) ? [] : $service->dueDatesForClient($override, $bpStart, $bpEnd) as $due) {
-                    $occurrences[] = [$due->year, $due->month, $due];
+                foreach ($bpEnd->lt($bpStart) ? [] : $service->duesForClient($override, $itemPast, $bpStart, $bpEnd) as [$due, $kind]) {
+                    $occurrences[] = [$due->year, $due->month, $due, $kind];
                 }
-            } elseif ($this->today->startOfMonth()->gte($itemFrom) && $this->today->startOfMonth()->lte($itemTo)) {
+            }
+
+            $monthStart = $this->today->startOfMonth();
+            $unplanned  = empty($service?->scheduleForClientOn($override, $itemPast, $monthStart)['periodicity']);
+            if ($unplanned && $monthStart->gte($itemFrom) && $monthStart->lte($itemTo)) {
                 // Позиции без расписания дают задачу текущего месяца (как в задачнике),
                 // но не в холостой месяц только что заведённой сметы
                 $dueDay = $item->due_day ? min((int) $item->due_day, $this->today->daysInMonth) : null;
                 $occurrences[] = [
                     $this->today->year,
                     $this->today->month,
-                    $dueDay ? $this->today->startOfMonth()->addDays($dueDay - 1) : null,
+                    $dueDay ? $monthStart->addDays($dueDay - 1) : null,
+                    null,
                 ];
             }
 
-            foreach ($occurrences as [$year, $month, $due]) {
+            foreach ($occurrences as [$year, $month, $due, $kind]) {
                 $slotKey = ($kind === 'weekly' && $due) ? '-' . $due->toDateString() : '';
                 $log     = $this->logs->get($year . '-' . $month . '-' . $item->id . $slotKey);
 

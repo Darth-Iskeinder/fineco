@@ -128,6 +128,7 @@ class GenerateTaskReminders extends Command
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'pastSchedules',
                 'estimates.rootItems' => fn ($q) => $q->whereNull('parent_id')->whereNotNull('service_id'),
             ])
             ->get();
@@ -155,6 +156,7 @@ class GenerateTaskReminders extends Command
             }
 
             $overrides = $client->serviceSchedules->keyBy('service_id');
+            $past = $client->pastSchedules->groupBy('service_id');
             $activeKeys = [];        // "employee|service|office|due", которые должны существовать
             $clientHadWork = false;
 
@@ -222,7 +224,7 @@ class GenerateTaskReminders extends Command
                     continue; // БП вне работы в этом окне — заводить нечего
                 }
 
-                $dates = $service->dueDatesForClient($override, $itemFrom, $itemTo);
+                $dates = $service->dueDatesForClient($override, $itemFrom, $itemTo, $past->get($item->service_id));
                 if (empty($dates)) {
                     continue; // нет расписания → не плодим пустые задачи
                 }

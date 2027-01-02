@@ -685,6 +685,7 @@ class BuhTasksController extends Controller
             ->with([
                 'clientStatus',
                 'serviceSchedules',
+                'pastSchedules',
                 'estimates' => fn($q) => $q
                     ->with(['rootItems' => fn($q) => $q
                         ->whereNull('parent_id')
@@ -798,6 +799,7 @@ class BuhTasksController extends Controller
             $estimate = $client->estimates->first();
             $items = $estimate?->rootItems ?? collect();
             $overrides = $client->serviceSchedules->keyBy('service_id');
+            $past      = $client->pastSchedules->groupBy('service_id');
 
             // Просрочку показываем только за последние 6 месяцев (единая логика с воркером напоминаний),
             // но не раньше старта обслуживания клиента, не раньше отсечки backlog (июль 2026)
@@ -847,14 +849,6 @@ class BuhTasksController extends Controller
 
                 $service  = $item->service_id ? $services->get($item->service_id) : null;
                 $override = $service ? $overrides->get($item->service_id) : null;
-                $resolved = $service ? $service->resolveForClient($override) : null;
-                // «Расписание есть» — значит позиция не попадает в ветку «задача текущего
-                // месяца». У «По запросу» дат при этом ноль, и это ровно то, что нужно:
-                // такая задача заводится руками из каталога, сама не появляется.
-                $hasSchedule = !empty($resolved['periodicity']);
-                $kind = $resolved ? Service::kindForPeriodicity($resolved['periodicity']) : null;
-
-                // Экземпляры задачи: [year, month, dueDateString|null, dueDay|null, Carbon|null]
                 // Своя граница позиции: БП, добавленный в смету в середине месяца,
                 // начинает работать со следующего — иначе он тут же выдал бы просрочку
                 // за срок, который в этом месяце уже прошёл. У позиций, заведённых до
@@ -873,11 +867,11 @@ class BuhTasksController extends Controller
                 }
 
                 $occurrences = $this->occurrences(
-                    $item, $service, $override, $hasSchedule, $kind, $itemFloor, $itemCeiling, $curStart,
+                    $item, $service, $override, $service ? $past->get($item->service_id) : null, $itemFloor, $itemCeiling, $curStart,
                     $slotsByItem->get($item->id, collect()), $logs, $isTeam ? $effectiveAssignee : $employee->id, $lookbackStart, $curMonthIdx,
                 );
 
-                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj, $slot]) {
+                foreach ($occurrences as [$wy, $wm, $dueDateStr, $dueDay, $dueObj, $slot, $kind]) {
                     // Слот: для weekly различаем вхождения по дате; для остальных — помесячно (пусто).
                     $slotKey = $slot ? '-' . $slot : '';
 
@@ -997,7 +991,7 @@ class BuhTasksController extends Controller
     }
 
     /**
-     * Экземпляры задачи позиции: [год, месяц, срок 'Y-m-d'|null, день срока|null, срок|null, слот|null].
+     * Экземпляры задачи позиции: [год, месяц, срок 'Y-m-d'|null, день срока|null, срок|null, слот|null, kind|null].
      * Слот: дата для weekly, иначе null (помесячный).
      *
      * Сначала по расписанию. Потом начатая работа, у которой срока в расписании больше нет:
@@ -1006,12 +1000,12 @@ class BuhTasksController extends Controller
      * с экрана, а «Закрытие месяца» продолжает её ждать (Сан Планет Органик, 14.12.2026).
      */
     private function occurrences(
-        EstimateItem $item, ?Service $service, $override, bool $hasSchedule, ?string $kind,
+        EstimateItem $item, ?Service $service, $override, ?Collection $past,
         CarbonImmutable $itemFloor, CarbonImmutable $itemCeiling, CarbonImmutable $curStart,
         Collection $itemSlots, Collection $logs, int $doerId, CarbonImmutable $lookbackStart, int $curMonthIdx,
     ): array {
         $occurrences = [];
-        if ($hasSchedule) {
+        if ($service) {
             // Окно клиента пересекаем с рабочим периодом самого БП: у архивного
             // он закрыт концом месяца архивации, у вернувшегося — открыт началом
             // месяца после возврата. У действующих БП обе границы пусты.
@@ -1019,15 +1013,20 @@ class BuhTasksController extends Controller
             $itemStart = $bpFrom && $bpFrom->gt($itemFloor) ? $bpFrom : $itemFloor;
             $itemEnd   = $bpTo && $bpTo->lt($itemCeiling) ? $bpTo : $itemCeiling;
 
-            foreach ($itemEnd->lt($itemStart) ? [] : $service->dueDatesForClient($override, $itemStart, $itemEnd) as $due) {
-                $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due, $kind === 'weekly' ? $due->toDateString() : null];
+            foreach ($itemEnd->lt($itemStart) ? [] : $service->duesForClient($override, $past, $itemStart, $itemEnd) as [$due, $kind]) {
+                $occurrences[] = [$due->year, $due->month, $due->toDateString(), (int) $due->day, $due, $kind === 'weekly' ? $due->toDateString() : null, $kind];
             }
-        } elseif ($curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
+        }
+
+        // «Расписания нет» спрашиваем на текущий месяц. У «По запросу» оно есть, но дат ноль,
+        // и это то, что нужно: такая задача заводится руками из каталога, сама не появляется.
+        $unplanned = empty($service?->scheduleForClientOn($override, $past, $curStart)['periodicity']);
+        if ($unplanned && $curStart->gte($itemFloor) && $curStart->lte($itemCeiling)) {
             // Позиции без расписания — задача текущего месяца. В холостой месяц
             // (смета только что заведена) их тоже не показываем.
             $dueDay = $item->due_day ? min((int) $item->due_day, $curStart->daysInMonth) : null;
             $dueObj = $dueDay ? $curStart->day($dueDay) : null;
-            $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj, null];
+            $occurrences[] = [$curStart->year, $curStart->month, $dueObj?->toDateString(), $item->due_day ? (int) $item->due_day : null, $dueObj, null, null];
         }
 
         $taken = [];
@@ -1037,6 +1036,8 @@ class BuhTasksController extends Controller
 
         $fromIdx = $lookbackStart->year * 12 + $lookbackStart->month;
         $toIdx   = min($curMonthIdx, $itemCeiling->year * 12 + $itemCeiling->month);
+
+        $currentKind = $service ? Service::kindForPeriodicity($service->resolveForClient($override)['periodicity']) : null;
 
         foreach ($itemSlots as $key) {
             if (isset($taken[$key])) {
@@ -1051,7 +1052,7 @@ class BuhTasksController extends Controller
             }
 
             $due = $log->due_date ? CarbonImmutable::parse($log->due_date) : null;
-            $occurrences[] = [(int) $log->year, (int) $log->month, $due?->toDateString(), $due ? (int) $due->day : null, $due, $due?->toDateString()];
+            $occurrences[] = [(int) $log->year, (int) $log->month, $due?->toDateString(), $due ? (int) $due->day : null, $due, $due?->toDateString(), $currentKind];
         }
 
         return $occurrences;

@@ -597,20 +597,60 @@ class Service extends Model
     }
 
     /**
-     * Даты срока выполнения с учётом индивидуального расписания клиента.
-     * $override — строка ClientServiceSchedule для этого клиента и БП (или null → дефолт).
+     * Сроки этого БП у клиента за отрезок: [дата, kind]. Прошлые месяцы считаются по
+     * тому сроку, который тогда действовал, нынешний срок начинается после последнего
+     * прежнего. Kind у каждой даты свой: до смены мог быть квартал, после неё месяц.
+     *
+     * @param ?ClientServiceSchedule       $override свой срок клиента, null значит каталог
+     * @param ?iterable<ClientPastSchedule> $past    прежние сроки по порядку valid_to
+     * @return array<int, array{0: CarbonImmutable, 1: ?string}>
      */
-    public function dueDatesForClient(?ClientServiceSchedule $override, CarbonInterface $from, CarbonInterface $to): array
+    public function duesForClient(?ClientServiceSchedule $override, ?iterable $past, CarbonInterface $from, CarbonInterface $to): array
     {
-        $r = $this->resolveForClient($override);
+        $from = CarbonImmutable::parse($from)->startOfDay();
+        $to   = CarbonImmutable::parse($to)->startOfDay();
+        $dues = [];
 
-        return static::computeDueDates(
-            static::kindForPeriodicity($r['periodicity']),
-            $r['months'],
-            $r['days'],
-            $from,
-            $to,
-        );
+        $add = function (array $r, CarbonImmutable $start, CarbonImmutable $end) use (&$dues) {
+            $kind = static::kindForPeriodicity($r['periodicity']);
+            foreach (static::computeDueDates($kind, $r['months'], $r['days'], $start, $end) as $due) {
+                $dues[] = [$due, $kind];
+            }
+        };
+
+        foreach ($past ?? [] as $row) {
+            if ($row->valid_to->lt($from)) {
+                continue;
+            }
+            $add($row->resolved(), $from, $row->valid_to->min($to));
+            $from = $row->valid_to->addDay();
+        }
+
+        $add($this->resolveForClient($override), $from, $to);
+
+        return $dues;
+    }
+
+    /** Только даты из duesForClient: там, где kind не нужен. */
+    public function dueDatesForClient(?ClientServiceSchedule $override, CarbonInterface $from, CarbonInterface $to, ?iterable $past = null): array
+    {
+        return array_column($this->duesForClient($override, $past, $from, $to), 0);
+    }
+
+    /**
+     * Какой срок действовал у клиента в этот день.
+     *
+     * @return array{periodicity: ?string, months: int[], days: int[]}
+     */
+    public function scheduleForClientOn(?ClientServiceSchedule $override, ?iterable $past, CarbonInterface $date): array
+    {
+        foreach ($past ?? [] as $row) {
+            if ($row->valid_to->toDateString() >= $date->toDateString()) {
+                return $row->resolved();
+            }
+        }
+
+        return $this->resolveForClient($override);
     }
 
     /** Подписи срока выполнения с учётом override клиента (для показа в смете). */
